@@ -145,10 +145,13 @@ public:
       return false;
     }
 
-    // Everything else in F at the end is C's.
+    // Every other non-void instruction in F at the end is C's. (Void ones
+    // aren't kept: a check before a br X erases it, and its address may be
+    // reused.)
     SmallPtrSet<Instruction *, 32> Original;
     for (Instruction &I : instructions(F))
-      Original.insert(&I);
+      if (!I.getType()->isVoidTy())
+        Original.insert(&I);
 
     ReversePostOrderTraversal<Function *> RPOT(&F);
     SmallVector<BasicBlock *> Blocks(RPOT.begin(), RPOT.end());
@@ -158,11 +161,13 @@ public:
         Dead.insert(&BB);
     freezeUndef(Blocks);
 
-    // Collected first: the walk adds instructions.
+    // Collected first: the walk adds instructions. Not a br X: it has nothing
+    // to check, and a read-back's check before it erases it.
     SmallVector<Instruction *> Program;
     for (BasicBlock *BB : Blocks)
       for (Instruction &I : *BB)
-        Program.push_back(&I);
+        if (!isa<UncondBrInst>(I))
+          Program.push_back(&I);
 
     IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
     for (Argument &A : F.args()) {
@@ -183,6 +188,8 @@ public:
       if (auto *SI = dyn_cast<StoreInst>(I); SI && SI->isSimple()) {
         if (Value *Addr = check(SI, SI->getOperandUse(1)))
           readBack(SI, Addr);
+        else
+          unchecked(SI, 0, "address has no shadow");
         continue;
       }
       for (Use &U : leaving(I))
@@ -281,20 +288,24 @@ private:
 
   // Checks U, an operand of I, against its shadow before I. A constant goes
   // through a copy, in I too, compared with the constant's shadow. Returns the
-  // shadow, or null if U isn't checked. An intrinsic's or asm's constant is
-  // an immediate (an immarg, an "i" operand), and a branch on a constant
-  // decides nothing: those stay, as do an intrinsic's metadata and tokens.
-  // ponytail: so memcpy's constant size or global address goes unchecked; a
-  // copy would cost memcpy its inline expansion.
+  // shadow, or null if U isn't checked. An immarg, an intrinsic's metadata or
+  // token, and a branch on a constant (it decides nothing) stay as they are.
+  // So does any other constant of an intrinsic or asm, with a remark: it may
+  // have to be an immediate (an "i" operand, memset's size for its inline
+  // expansion).
+  // ponytail: so memset's constant size or global address goes unchecked;
+  // copy the ones that needn't be immediates if that matters.
   Value *check(Instruction *I, Use &U) {
     auto *K = dyn_cast<Constant>(U);
     auto *CB = dyn_cast<CallBase>(I);
     if (U->getType()->isMetadataTy() || U->getType()->isTokenTy() ||
-        (K && ((CB && (CB->isInlineAsm() || isa<IntrinsicInst>(CB))) ||
-               isa<CondBrInst, SwitchInst>(I))))
+        (K && isa<CondBrInst, SwitchInst>(I)) ||
+        (K && CB && CB->paramHasAttr(U.getOperandNo(), Attribute::ImmArg)))
       return nullptr;
     if (!fiharden::hasOpaqueCopy(U->getType()))
       return unchecked(I, U.getOperandNo(), "no opaque copy of its type");
+    if (K && CB && (CB->isInlineAsm() || isa<IntrinsicInst>(CB)))
+      return unchecked(I, U.getOperandNo(), "constant of an intrinsic or asm");
     IRBuilder<> B(I);
     Value *V = K ? fiharden::opaqueCopy(B, K) : U.get();
     Value *S = shadowOf(U, B);

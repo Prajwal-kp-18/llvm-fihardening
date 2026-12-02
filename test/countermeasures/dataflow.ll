@@ -41,6 +41,7 @@
 declare i32 @ext(i32)
 declare void @ext2(i32, i32)
 declare i32 @mt2(i32)
+declare ptr @extp()
 declare i32 @__gxx_personality_v0(...)
 
 ; Arguments are copied at entry; arithmetic is cloned over the shadows, and a
@@ -416,6 +417,37 @@ define void @store(ptr %p, i32 %v) {
   ret void
 }
 
+; Before a br X, the read-back's check becomes the branch.
+; CHECK-LABEL: @store_br(
+; CHECK:       store i32 %v, ptr %p, align 4
+; CHECK-NEXT:  [[RB:%.*]] = load i32, ptr %p.copy, align 4
+; CHECK-NEXT:  [[V:%.*]] = icmp eq i32 [[RB]], %v.copy
+; CHECK-NEXT:  br i1 [[V]], label %next, label %fi.trap
+define void @store_br(ptr %p, i32 %v) {
+  store i32 %v, ptr %p
+  br label %next
+next:
+  ret void
+}
+
+; A store through an address without a shadow isn't read back either: the
+; backend would forward the store to the load.
+; REMARK:      store operand 1 not checked: no shadow
+; REMARK-NEXT: store operand 0 not checked: address has no shadow
+; CHECK-LABEL: @store_noaddr(
+; CHECK:       store i32 %v, ptr %q
+; CHECK-NOT:   load
+define void @store_noaddr(i32 %v) personality ptr @__gxx_personality_v0 {
+entry:
+  %q = invoke ptr @extp() to label %ok unwind label %lpad
+ok:
+  store i32 %v, ptr %q
+  ret void
+lpad:
+  %lp = landingpad { ptr, i32 } cleanup
+  resume { ptr, i32 } %lp
+}
+
 ; A constant address goes through a copy, checked against the global's root;
 ; the location is read back through the root and compared with the constant.
 ; CHECK-LABEL: @store_const(
@@ -498,13 +530,19 @@ x:
   ret void
 }
 
-; An asm's constant stays: it may be an immediate ("i").
+; An asm's constant stays, since it may have to be an immediate ("i"), and gets
+; a remark.
+; REMARK:      call operand 1 not checked: constant of an intrinsic or asm
+; REMARK-NEXT: call operand 0 not checked: constant of an intrinsic or asm
 ; CHECK-LABEL: @asm(
 ; CHECK:       icmp eq i32 %a, %a.copy
 ; CHECK-NOT:   "=r,0"(i32 3)
 ; CHECK:       call void asm sideeffect "", "r,i"(i32 %a, i32 3)
+; CHECK-NOT:   "=r,0"(i32 5)
+; CHECK:       call void asm sideeffect "", "r"(i32 5)
 define void @asm(i32 %a) {
   call void asm sideeffect "", "r,i"(i32 %a, i32 3)
+  call void asm sideeffect "", "r"(i32 5)
   ret void
 }
 
@@ -525,6 +563,19 @@ define void @wreg(i32 %v) {
 ; CHECK:       call void %fp(i32 %a)
 define void @icall(ptr %fp, i32 %a) {
   call void %fp(i32 %a)
+  ret void
+}
+
+; So does an intrinsic's: a copy of memset's size would cost it its inline
+; expansion. An immarg is an immediate and gets no remark.
+; REMARK:      call operand 0 not checked: constant of an intrinsic or asm
+; REMARK-NEXT: call operand 1 not checked: constant of an intrinsic or asm
+; REMARK-NEXT: call operand 2 not checked: constant of an intrinsic or asm
+; REMARK-NEXT: data flow duplicated: 0 shadows, 0 checks
+; CHECK-LABEL: @memset(
+; CHECK:       call void @llvm.memset.p0.i64(ptr @g, i8 0, i64 4, i1 false)
+define void @memset() {
+  call void @llvm.memset.p0.i64(ptr @g, i8 0, i64 4, i1 false)
   ret void
 }
 
