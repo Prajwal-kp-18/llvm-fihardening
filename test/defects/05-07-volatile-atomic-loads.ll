@@ -8,11 +8,13 @@
 ; CHECK-LABEL: @flag(
 ; CHECK:       load atomic i32
 ; CHECK-NOT:   load
+; CHECK-LABEL: @plain(
 
 ; RUN: opt -load-pass-plugin=%fi_plugin -passes=fi-harden-skips -pass-remarks-missed=fi-harden \
 ; RUN:   -disable-output %s 2>&1 | FileCheck %s --check-prefix=SKIP
 ; SKIP: load left alone: volatile
 ; SKIP: load left alone: atomic
+; SKIP-NOT: load left alone
 
 define i32 @mmio(ptr %reg) {
 entry:
@@ -29,4 +31,9 @@ define i1 @flag(ptr %p) {
   %v = load atomic i32, ptr %p acquire, align 4
   %c = icmp ne i32 %v, 0
   ret i1 %c
+}
+
+define i32 @plain(ptr %p) {
+  %v = load i32, ptr %p
+  ret i32 %v
 }

@@ -30,6 +30,9 @@ selectFunctions(llvm::Module &M, bool All, llvm::StringRef Allowlist);
 bool skipInstruction(llvm::Instruction &I,
                      llvm::OptimizationRemarkEmitter &ORE);
 
+/// Why countermeasures may not duplicate or re-evaluate I; empty if they may.
+llvm::StringRef skipReason(const llvm::Instruction &I);
+
 /// True if opaqueCopy takes values of type T.
 bool hasOpaqueCopy(llvm::Type *T);
 
@@ -62,6 +65,11 @@ bool hardenBranches(llvm::Function &F, Checker &C,
 /// Countermeasure B: checks every compare whose result F uses as a value
 /// against its inverse. Run after hardenBranches. Returns true if it changed F.
 bool hardenCompares(llvm::Function &F, Checker &C,
+                    llvm::OptimizationRemarkEmitter &ORE);
+
+/// Countermeasure C: data-flow duplication. Runs before hardenBranches.
+/// Returns true if it changed F.
+bool hardenDataflow(llvm::Function &F, Checker &C,
                     llvm::OptimizationRemarkEmitter &ORE);
 
 } // namespace fiharden

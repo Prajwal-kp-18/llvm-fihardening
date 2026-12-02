@@ -7,8 +7,8 @@
 // fi-harden-checks turns hand-written fi.check calls into checks. Under clang
 // it also keeps marked functions out of line, before the inliner.
 //
-// opt:   -load-pass-plugin=FIHarden.so -passes='fi-harden<all;branches;compares>'
-// clang: -fpass-plugin=FIHarden.so [-mllvm -fi-harden=all,branches,compares]
+// opt:   -load-pass-plugin=FIHarden.so -passes='fi-harden<all;branches;compares;dataflow>'
+// clang: -fpass-plugin=FIHarden.so [-mllvm -fi-harden=all,branches,compares,dataflow]
 //
 //===----------------------------------------------------------------------===//
 
@@ -35,7 +35,7 @@ static cl::list<std::string> ClangParams(
     "fi-harden", cl::CommaSeparated,
     cl::desc("fi-harden parameters under clang -fpass-plugin, as in "
              "fi-harden<...>: all, allowlist=<file>, trap=call, branches, "
-             "compares"));
+             "compares, dataflow"));
 
 namespace {
 
@@ -45,6 +45,7 @@ struct FIHardenOptions {
   bool TrapCall = false; // a failed check calls fi_trap before trapping
   bool Branches = false;
   bool Compares = false;
+  bool Dataflow = false;
 
   // The countermeasures, not All.
   void print(raw_ostream &OS, StringRef Sep = ", ") const {
@@ -53,6 +54,8 @@ struct FIHardenOptions {
       OS << LS << "branches";
     if (Compares)
       OS << LS << "compares";
+    if (Dataflow)
+      OS << LS << "dataflow";
   }
 };
 
@@ -71,6 +74,8 @@ Expected<FIHardenOptions> parseOptions(StringRef Params) {
         Opts.Branches = true;
       else if (P == "compares")
         Opts.Compares = true;
+      else if (P == "dataflow")
+        Opts.Dataflow = true;
       else if (P == "trap=call")
         Opts.TrapCall = true;
       else if (File.consume_front("allowlist=") && !File.empty())
@@ -78,10 +83,10 @@ Expected<FIHardenOptions> parseOptions(StringRef Params) {
       else
         return createStringError(
             "invalid fi-harden parameter '" + P +
-            "'; expected all, allowlist=<file>, trap=call, branches or "
-            "compares");
+            "'; expected all, allowlist=<file>, trap=call, branches, "
+            "compares or dataflow");
     }
-  if (!Opts.Branches && !Opts.Compares)
+  if (!Opts.Branches && !Opts.Compares && !Opts.Dataflow)
     Opts.Branches = Opts.Compares = true;
   return Opts;
 }
@@ -127,6 +132,8 @@ public:
                << "hardening " << F->getName() << ": " << Msg;
       });
       fiharden::Checker C(*F, Opts.TrapCall);
+      if (Opts.Dataflow)
+        Changed |= fiharden::hardenDataflow(*F, C, ORE);
       if (Opts.Branches)
         Changed |= fiharden::hardenBranches(*F, C, ORE);
       if (Opts.Compares)

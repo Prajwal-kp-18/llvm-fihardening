@@ -72,9 +72,9 @@ SmallVector<Function *> fiharden::selectFunctions(Module &M, bool All,
 }
 
 // Why countermeasures may not duplicate or re-evaluate I; empty if they may.
-// The first seven are absolute. A documented exception to the last two (say,
-// for ordinary loads) belongs between them and the seven.
-static StringRef skipReason(const Instruction &I) {
+// The first seven are absolute. A documented exception to the last two, like
+// the simple load below, belongs between them and the seven.
+StringRef fiharden::skipReason(const Instruction &I) {
   if (I.isEHPad())
     return "EH pad";
   if (isa<InvokeInst>(I))
@@ -90,6 +90,10 @@ static StringRef skipReason(const Instruction &I) {
   // A re-evaluated compare takes opaque copies of its operands.
   if (isa<CmpInst>(I) && !fiharden::hasOpaqueCopy(I.getOperand(0)->getType()))
     return "operands have no opaque copy";
+  // A simple load may be executed again (C re-loads it); a simple store's
+  // location may be read back.
+  if (isa<LoadInst>(I))
+    return "";
   if (I.mayHaveSideEffects())
     return "side effects";
   if (I.mayReadOrWriteMemory())
