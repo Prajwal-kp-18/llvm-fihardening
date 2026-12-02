@@ -17,10 +17,12 @@ couldn't be trusted to load.
 
 | Check | What it shows | Result |
 |---|---|---|
-| The lit suite, in CI on LLVM 23 and 24 | Each transformation in IR and in AArch64 and Thumb-2 assembly, the binary audit, a test for each safeguard, the differential tests and the fault simulator | 23 tests pass |
-| Random programs: 200 from `gen.py`, 106 from Csmith | Hardening changes no fault-free run | 1,224 runs identical at x86-64 `-O0` and `-O2`, AArch64 and Thumb-2 `-O2`; 0 differ, 0 trap |
-| compiler-rt's builtins and their unit tests | The same, on real arithmetic code | 855 unit-test runs identical at x86-64 `-O0` and `-O2`, AArch64 and Thumb-2 `-O2`; 0 differ |
-| LLVM's Transforms tests, hardened with `all` | No crash and valid IR, whatever the input | 12,657 files in three pipelines: 0 plugin failures; 3 LLVM bugs, all with `-O2` run after hardening |
+| The lit suite, in CI on LLVM 23 and 24 | Each transformation in IR and in AArch64 and Thumb-2 assembly, the binary audit, a test for each safeguard, the differential tests and the fault simulator | 27 tests: 26 pass, 1 unsupported (the Csmith one, which needs `csmith`; CI installs it) |
+| Random programs: 200 from `gen.py`, 106 from Csmith (A+B, before C) | Hardening changes no fault-free run | 1,224 runs identical at x86-64 `-O0` and `-O2`, AArch64 and Thumb-2 `-O2`; 0 differ, 0 trap |
+| Random programs with C (A+B+C): `gen.py` seeds 1-100, Csmith seeds 1-100 | The same, with `dataflow` on | 400 runs (four configurations) and 178 runs (x86-64 `-O0` and `-O2`; 11 programs rejected) identical; 0 failed |
+| compiler-rt's builtins and their unit tests (before C) | The same, on real arithmetic code | 855 unit-test runs identical at x86-64 `-O0` and `-O2`, AArch64 and Thumb-2 `-O2`; 0 differ |
+| LLVM's Transforms tests, hardened with `all` (before C) | No crash and valid IR, whatever the input | 12,657 files in three pipelines: 0 plugin failures; 3 LLVM bugs, all with `-O2` run after hardening |
+| The same with C (A+B+C) | The same, with `dataflow` on | 12,821 files in two pipelines: 12,632 and 12,600 OK, 0 failed (the sweep found 39 invalid-IR failures first; below) |
 | LLVM's AArch64, ARM and Thumb2 CodeGen tests, hardened (before C) | The backend lowers whatever hardening produces | 4,961 files: 3,915 lowered, 0 plugin failures; 2 need the `-mattr=+neon` their RUN line passes |
 | Fault injection on a PIN check, AArch64 and Thumb-2 | Whether one skipped or inverted instruction in a hardened function gets a wrong PIN accepted | `-O2`: 0 of 476 faults (unhardened: 6 of 75). `-O0`: 2 to 6 per function, all data flow |
 

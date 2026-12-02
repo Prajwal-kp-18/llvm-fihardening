@@ -130,8 +130,11 @@ What the tables show:
    (15 flips) all trap and in its `movt` 16 trap and 15 crash; the flips in the initial value all
    trap. The shadow loads through its own pointers, loaded from constant globals, so the two
    chains read different bytes. A skipped `g_ptc--` isn't one of the traced faults.
-   C alone still lets 2 single skips through with one wrong digit, since it doesn't check branches (A's job);
-   A+B+C lets none through, with either PIN. The cost is code: `verifyPIN` and what it calls grow
+   C alone still lets 2 skips and 1 flip through with one wrong digit, and the traces show all three
+   are on the last digit's branch decision: skipping the `cmp r6, r1` at 0x2a8 (the flags left are
+   those of the check before it, equal), flipping its Z flag, and skipping the `bne` after it. C
+   checks that the two chains agree, not that the branch followed them, which is A's job; A+B+C
+   lets none through, with either PIN. The cost is code: `verifyPIN` and what it calls grow
    from 118 to 676 bytes, and a fault-free run from 35 to 212 instructions (23 to 107 with every
    digit wrong), which is also why the total fault counts grow.
 
@@ -245,8 +248,10 @@ C costs far more: it duplicates every instruction in a hardened function and re-
 and A+B+C adds A's and B's checks on top. **A+B+C is +133% to +230% instructions and +199% to
 +349% code** (C alone: +78% to +185% instructions, +172% to +203% code). crc32, with the shortest
 loop body, has the lowest instruction overhead and the highest code overhead, since its baseline
-is 142 bytes. These rows harden every function (`all`); a marked decision function, as in the
-VerifyPIN rows, is small enough for it. The GCC rows come from the first campaign, as above.
+is 142 bytes. These rows harden every function (`all`). Marking only the decision, as in the
+VerifyPIN rows, hardens a much smaller part of the program, but that function grows by more: 118 to
+676 bytes (+472%) and 35 to 212 instructions per run (+506%).
+The GCC rows come from the first campaign, as above.
 
 ```sh
 eval/overhead.py build/FIHarden.so    # downloads Embench-IoT 1.0

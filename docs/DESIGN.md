@@ -31,7 +31,9 @@ a *required* pass, so it also runs at `-O0` and on `optnone` functions. Three mo
 layers on their own: `fi-harden-skips` reports what the skip rules leave alone, `fi-harden-copies`
 runs every compare on opaque copies, and `fi-harden-checks` turns hand-written
 `fi.check(i1, i1)` calls into checks. Every decision is a remark: `Selected`, `Branch` and
-`Compare` when something is hardened, `Skipped` and `Switch` when it isn't.
+`Compare` when something is hardened (and `Dataflow`, "data flow duplicated: N shadows, M
+checks", per function), `Skipped` and `Switch` when it isn't (and `NoShadow` and `Unchecked`, for
+a value C gave no shadow and an operand it couldn't check).
 
 ## Choosing what to harden
 
@@ -350,10 +352,11 @@ own `__builtin_trap`, which can only make it count more.
   `if (verify_pin(p)) grant();`, its branch is unprotected: mark the function that makes the
   decision.
 - **What's skipped.** `switch` (for A and B), compares on vectors or values over 64 bits, and
-  branch conditions that aren't compares (checked through a copy of the `i1` only). Vectors happen in ordinary code: at `-O2` on AArch64 and x86-64 the
-  byte loop of `verify_pin` in [`test/binary/audit.c`](../test/binary/audit.c) is vectorised into
-  one `<4 x i8>` compare of all four digits, which isn't re-checked; only its reduced result is.
-  Thumb-2 has no vector unit, so the Cortex-M results don't hit this.
+  branch conditions that aren't compares (checked through a copy of the `i1` only). Vectors happen
+  in ordinary code: at `-O2` on AArch64 and x86-64 the byte loop of `verify_pin` in
+  [`test/binary/audit.c`](../test/binary/audit.c) is vectorised into one `<4 x i8>` compare of all
+  four digits, which isn't re-checked; only its reduced result is. Thumb-2 has no vector unit, so
+  the Cortex-M results don't hit this.
 - **Clones.** IPO clones, such as function specialisation and hot/cold splitting, would be
   unannotated and unhardened. None appeared in the test programs at `-O2` or `-O3`.
 - **Side channels.** Computing a secret-dependent compare again, and its inverse, may leak more
