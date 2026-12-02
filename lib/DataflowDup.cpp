@@ -291,9 +291,9 @@ private:
   // through a copy, in I too, compared with the constant's shadow. Returns the
   // shadow, or null if U isn't checked. An immarg, an intrinsic's metadata or
   // token, and a branch on a constant (it decides nothing) stay as they are.
-  // So does any other constant of an intrinsic or asm, with a remark: it may
-  // have to be an immediate (an "i" operand, memset's size for its inline
-  // expansion).
+  // So does any other constant of an intrinsic, called or invoked, or of asm,
+  // with a remark: it may have to be an immediate (an "i" operand, memset's
+  // size for its inline expansion) or a constant (a statepoint's counts).
   // ponytail: so memset's constant size or global address goes unchecked;
   // copy the ones that needn't be immediates if that matters.
   Value *check(Instruction *I, Use &U) {
@@ -305,7 +305,8 @@ private:
       return nullptr;
     if (!fiharden::hasOpaqueCopy(U->getType()))
       return unchecked(I, U.getOperandNo(), "no opaque copy of its type");
-    if (K && CB && (CB->isInlineAsm() || isa<IntrinsicInst>(CB)))
+    if (K && CB &&
+        (CB->isInlineAsm() || CB->getIntrinsicID() != Intrinsic::not_intrinsic))
       return unchecked(I, U.getOperandNo(), "constant of an intrinsic or asm");
     IRBuilder<> B(I);
     Value *V = K ? fiharden::opaqueCopy(B, K) : U.get();
@@ -376,8 +377,13 @@ private:
   Value *build(Instruction *I) {
     if (I->isTerminator())
       return noShadow(I, "result of a terminator");
-    if (auto *Call = dyn_cast<CallInst>(I); Call && Call->isMustTailCall())
-      return noShadow(I, "musttail call");
+    // The verifier wants these followed by their ret: no copy between.
+    if (auto *Call = dyn_cast<CallInst>(I)) {
+      if (Call->isMustTailCall())
+        return noShadow(I, "musttail call");
+      if (Call->getIntrinsicID() == Intrinsic::experimental_deoptimize)
+        return noShadow(I, "deoptimize call");
+    }
     if (auto *PN = dyn_cast<PHINode>(I)) {
       if (StringRef Why = whyNoCopy(PN); !Why.empty())
         return noShadow(I, Why);
