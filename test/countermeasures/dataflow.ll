@@ -99,7 +99,9 @@ define i32 @intrinsic(i32 %a, i32 %b) {
 }
 
 ; localrecover needs the function itself, so an intrinsic's constant arguments
-; stay.
+; stay. No check goes before localescape: it must stay in the entry block.
+; CHECK-LABEL: @escaper(
+; CHECK-NOT:   icmp
 ; CHECK-LABEL: @recover(
 ; CHECK:       %r = call ptr @llvm.localrecover(ptr @escaper, ptr %fp, i32 0)
 ; CHECK-NEXT:  %r.shadow = call ptr @llvm.localrecover(ptr @escaper, ptr %fp.copy, i32 0)
@@ -503,6 +505,26 @@ x:
 ; CHECK:       call void asm sideeffect "", "r,i"(i32 %a, i32 3)
 define void @asm(i32 %a) {
   call void asm sideeffect "", "r,i"(i32 %a, i32 3)
+  ret void
+}
+
+; Intrinsics with effects are sync points too; a metadata argument stays.
+; CHECK-LABEL: @wreg(
+; CHECK:       icmp eq i32 %v, %v.copy
+; CHECK:       call void @llvm.write_register.i32(metadata !{{[0-9]+}}, i32 %v)
+define void @wreg(i32 %v) {
+  call void @llvm.write_register.i32(metadata !{!"sp"}, i32 %v)
+  ret void
+}
+
+; An indirect call's target is checked too, as an indirectbr's address.
+; CHECK-LABEL: @icall(
+; CHECK:       icmp eq i32 %a, %a.copy
+; CHECK:       [[F:%.*]] = icmp eq ptr %fp, %fp.copy
+; CHECK-NEXT:  br i1 [[F]], label %fi.ok{{[0-9]*}}, label %fi.trap
+; CHECK:       call void %fp(i32 %a)
+define void @icall(ptr %fp, i32 %a) {
+  call void %fp(i32 %a)
   ret void
 }
 

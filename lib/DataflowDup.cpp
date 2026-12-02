@@ -100,21 +100,24 @@ static bool clonable(const Instruction &I) {
 
 // The operands that leave the function's registers at I, checked before it.
 // (The walk checks only a simple store's address, and reads the value back
-// after it.) Of the intrinsics, only memory ones count: pure ones are cloned,
-// so their arguments reach a check through the clone, and assume-like ones
-// reach no code.
-// ponytail: intrinsics with other effects (va_start, stackrestore, arm.strex)
-// go unchecked; name them here if hardened code uses them.
+// after it, and an indirect call's target too.) A call's arguments, except an
+// intrinsic's that C clones (they reach a check through the clone), an
+// assume-like one's (they reach no code), and localescape's: it must stay in
+// the entry block, and a check would split the block before it.
 static iterator_range<Use *> leaving(Instruction *I) {
   Use *Ops = I->op_begin();
   if (isa<StoreInst, AtomicRMWInst, AtomicCmpXchgInst>(I))
     return I->operands();
   if (isa<ReturnInst, CondBrInst, SwitchInst, IndirectBrInst>(I))
     return {Ops, Ops + std::min(1u, I->getNumOperands())};
-  if (auto *CB = dyn_cast<CallBase>(I);
-      CB && (!isa<IntrinsicInst>(CB) || isa<MemIntrinsic>(CB)))
-    return CB->args();
-  return {Ops, Ops};
+  auto *CB = dyn_cast<CallBase>(I);
+  if (!CB)
+    return {Ops, Ops};
+  if (auto *II = dyn_cast<IntrinsicInst>(CB);
+      II && (II->isAssumeLikeIntrinsic() || clonable(*II) ||
+             II->getIntrinsicID() == Intrinsic::localescape))
+    return {Ops, Ops};
+  return CB->args();
 }
 
 namespace {
@@ -184,6 +187,8 @@ public:
       }
       for (Use &U : leaving(I))
         check(I, U);
+      if (auto *CB = dyn_cast<CallBase>(I); CB && CB->isIndirectCall())
+        check(I, CB->getCalledOperandUse());
       if (!I->getType()->isVoidTy())
         set(I, build(I));
     }
@@ -278,14 +283,15 @@ private:
   // through a copy, in I too, compared with the constant's shadow. Returns the
   // shadow, or null if U isn't checked. An intrinsic's or asm's constant is
   // an immediate (an immarg, an "i" operand), and a branch on a constant
-  // decides nothing: those stay.
+  // decides nothing: those stay, as do an intrinsic's metadata and tokens.
   // ponytail: so memcpy's constant size or global address goes unchecked; a
   // copy would cost memcpy its inline expansion.
   Value *check(Instruction *I, Use &U) {
     auto *K = dyn_cast<Constant>(U);
     auto *CB = dyn_cast<CallBase>(I);
-    if (K && ((CB && (CB->isInlineAsm() || isa<IntrinsicInst>(CB))) ||
-              isa<CondBrInst, SwitchInst>(I)))
+    if (U->getType()->isMetadataTy() || U->getType()->isTokenTy() ||
+        (K && ((CB && (CB->isInlineAsm() || isa<IntrinsicInst>(CB))) ||
+               isa<CondBrInst, SwitchInst>(I))))
       return nullptr;
     if (!fiharden::hasOpaqueCopy(U->getType()))
       return unchecked(I, U.getOperandNo(), "no opaque copy of its type");
