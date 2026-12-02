@@ -143,17 +143,19 @@ effects or memory access. `-passes=fi-harden-copies` runs every compare on opaqu
 operands (`asm sideeffect "", "=r,0"`), the barrier that keeps checks from being folded away, and
 `-passes=fi-harden-checks` turns each `call void @fi.check(i1 %cond, i1 %expected)` into a check.
 
-To check that the backend kept every check, audit the object against its remarks:
+To check that the backend kept every check, audit the object against its remarks. The audit reads
+AArch64 and Arm (Thumb-2) objects, so build for one of them (or `--target=thumbv7m-none-eabi`):
 
 ```sh
-clang -O2 -fpass-plugin=build/FIHarden.so -c in.c -o in.o \
+clang --target=aarch64-linux-gnu -O2 -fpass-plugin=build/FIHarden.so -c in.c -o in.o \
   -fsave-optimization-record -foptimization-record-file=in.opt.yaml
 eval/audit.py in.o in.opt.yaml
 ```
 
 It counts, per function, the checks still in the disassembly (`llvm-objdump` on `PATH`): both edges
 of every hardened branch, sharing tail-merged check blocks, and one per hardened compare. It fails if
-any is missing. It counts checks, not what they compare; the asm tests in `test/` pin that.
+any is missing, and refuses an object for another architecture. It counts checks, not what they
+compare; the asm tests in `test/` pin that.
 
 ```
 lib/            pass plugin sources
@@ -161,7 +163,9 @@ runtime/        reference fi_trap handler for trap=call
 eval/           binary audit, differential tests, fault injection, corpus runs,
                 fault simulator and its campaigns (eval/cm: bare-metal Cortex-M harness)
 docs/           design, verification and results
-test/           lit + FileCheck tests
+test/           lit + FileCheck tests: plugin/ (options, selection, clang), primitives/ (opaque
+                copies, trap path), countermeasures/ (A, B), binary/ (audit, fault simulator,
+                differential tests), defects/ (old bugs)
 docker-repro/   reproducible build, also used by CI
 ```
 

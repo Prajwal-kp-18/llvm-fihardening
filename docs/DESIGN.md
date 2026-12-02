@@ -204,11 +204,11 @@ last two. None of them merges, folds or moves compares and branches. Then the ba
 | Thumb-2 if-conversion | Merge two checks into one predicated branch | Each check's block holds its copies, and inline asm can't be predicated |
 | MachineCSE, register allocation | Merge identical copies | `sideeffect` asm |
 
-`test/branches.c`, `compares.c` and `audit.c` check the result in AArch64 and Thumb-2 assembly
-and objects at `-O0` and `-O2`. Their `-O0` inputs drop `optnone`, so llc optimises them: a check
-that survives in an `optnone` function could still be optimised away in a real build. The old
-suite never noticed, because clang `-O0` marks every function `optnone`; `optnone.ll` keeps the
-inputs free of it.
+`test/countermeasures/branches.c` and `compares.c`, and `test/binary/audit.c`, check the result in
+AArch64 and Thumb-2 assembly and objects at `-O0` and `-O2`. Their `-O0` inputs drop `optnone`,
+so llc optimises them: a check that survives in an `optnone` function could still be optimised
+away in a real build. The old suite never noticed, because clang `-O0` marks every function
+`optnone`; `optnone.ll` keeps the inputs free of it.
 
 **LTO.** With `-flto`, the compile step's OptimizerLast is followed by link-time optimisation,
 and link-time GVN turned the true edge's `copy(b)` into `copy(a)`. `-flto` and `-flto=thin` are
@@ -224,7 +224,9 @@ conditional branches (and predicated returns) with an outcome that reaches the t
 `udf`, through unconditional branches, the trap block's prologue and `bl fi_trap`). A decision
 whose two outcomes both reach a check first counts 2, even when tail merging made several
 decisions share one check block. Every other check counts 1. It fails if a function counts fewer
-than promised, or is missing. (`audit.c`, including objects that must fail it)
+than promised, or is missing. It reads AArch64 and Arm objects only and refuses others, since on
+another target none of its patterns would match and every check would look missing. (`audit.c`,
+including objects that must fail it)
 
 Simply counting branches to the trap doesn't work. llc tail-merges identical check blocks (in an
 unrolled loop on Thumb-2, 9 branches shared 11 check instructions), `-O0` reaches the trap through a

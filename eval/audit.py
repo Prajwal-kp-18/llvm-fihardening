@@ -18,7 +18,9 @@ llvm-objdump and, per function, counts the checks still there:
 - Every other check (a compare's) counts 1.
 
 It fails if a function counts fewer than its remarks promise, or a hardened
-function is missing. It counts checks, not what they compare: one weakened to
+function is missing. It reads AArch64 and Arm (Thumb-2) objects only, and
+refuses others (such as clang's default x86-64) rather than report every
+check missing. It counts checks, not what they compare: one weakened to
 compare a value with itself still counts, so the asm tests in test/ pin the
 shapes. And it can't tell a check from the program's own __builtin_trap,
 which can only make it count more.
@@ -51,6 +53,12 @@ def disassemble(obj):
     """{function: [(address, mnemonic, operands, relocation)]}."""
     out = subprocess.run(["llvm-objdump", "-d", "-r", "--no-show-raw-insn", obj],
                          capture_output=True, text=True, check=True).stdout
+    # The patterns above are Arm's; on another target nothing would match and
+    # every check would look missing.
+    fmt = re.search(r"file format (\S+)", out)
+    fmt = fmt[1] if fmt else "unknown"
+    if not re.search(r"arm|aarch64", fmt):
+        sys.exit(f"{obj}: can't audit {fmt} objects: only AArch64 and Arm (Thumb-2)")
     funcs, insns = {}, None
     for line in out.splitlines():
         if m := re.match(r"[0-9a-f]+ <(.+)>:$", line):

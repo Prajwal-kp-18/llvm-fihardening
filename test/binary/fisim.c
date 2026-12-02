@@ -4,12 +4,20 @@
 // means the window is found, and .data is copied (the PIN is there).
 // REQUIRES: fisim
 // RUN: clang --target=thumbv7m-none-eabi -mcpu=cortex-m3 -O2 -ffreestanding -nostdlib \
-// RUN:   -fuse-ld=lld -T %S/../eval/cm/cm.ld %S/../eval/cm/start.c %s -o %t.plain.elf
+// RUN:   -fuse-ld=lld -T %S/../../eval/cm/cm.ld %S/../../eval/cm/start.c %s -o %t.plain.elf
 // RUN: clang --target=thumbv7m-none-eabi -mcpu=cortex-m3 -O2 -ffreestanding -nostdlib \
-// RUN:   -fuse-ld=lld -T %S/../eval/cm/cm.ld %S/../eval/cm/start.c %s -o %t.hard.elf \
+// RUN:   -fuse-ld=lld -T %S/../../eval/cm/cm.ld %S/../../eval/cm/start.c %s -o %t.hard.elf \
 // RUN:   -fpass-plugin=%fi_plugin
-// RUN: %python %S/../eval/fisim.py %t.plain.elf check | FileCheck --check-prefix=PLAIN %s
-// RUN: %python %S/../eval/fisim.py %t.hard.elf check | FileCheck --check-prefix=HARD %s
+// RUN: %python %S/../../eval/fisim.py %t.plain.elf check | FileCheck --check-prefix=PLAIN %s
+// RUN: %python %S/../../eval/fisim.py %t.hard.elf check | FileCheck --check-prefix=HARD %s
+
+// -v lists the faults but mustn't change the counts. Capstone keeps Thumb-2
+// IT-block state between disasm calls, so disassembling an instruction twice
+// once made the rest of an itttt block decode as flag-setting, with 8 more flips.
+// RUN: %python %S/../../eval/fisim.py %t.hard.elf check > %t.quiet
+// RUN: %python %S/../../eval/fisim.py -v %t.hard.elf check > %t.verbose
+// RUN: grep -v '^  #' %t.verbose > %t.counts
+// RUN: diff %t.quiet %t.counts
 
 // PLAIN: golden: ret=0,
 // PLAIN: skip: {{.*}} ret=1 {{[1-9]}}

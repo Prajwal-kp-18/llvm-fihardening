@@ -19,9 +19,9 @@
 ; RUN:   | llc -O2 -mtriple=thumbv7m-none-eabi -o - | FileCheck %s --check-prefix=T2-CALL
 
 ; The reference handler's two spin loops survive -O2.
-; RUN: clang -O2 --target=aarch64-linux-gnu -S -o - %S/../runtime/fi_trap.c \
+; RUN: clang -O2 --target=aarch64-linux-gnu -S -o - %S/../../runtime/fi_trap.c \
 ; RUN:   | FileCheck %s --check-prefix=SPIN
-; RUN: clang -O2 --target=thumbv7m-none-eabi -S -o - %S/../runtime/fi_trap.c \
+; RUN: clang -O2 --target=thumbv7m-none-eabi -S -o - %S/../../runtime/fi_trap.c \
 ; RUN:   | FileCheck %s --check-prefix=SPIN
 ; SPIN-LABEL:  fi_trap:
 ; SPIN-COUNT-2:  Inner Loop Header

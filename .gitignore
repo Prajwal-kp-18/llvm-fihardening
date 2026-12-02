@@ -25,6 +25,9 @@ __pycache__/
 # Private notes
 docs/ANALYSIS_AND_ROADMAP.md
 /task.md
+# Local docs: the project page and design specs
+/docs/index.html
+/docs/superpowers/
 
 # Downloads and builds of eval/fissc.py, overhead.py and armory.py
 *-work/

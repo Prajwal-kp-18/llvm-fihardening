@@ -36,7 +36,7 @@
 // RUN:   | FileCheck %s --check-prefix=LTO
 // RUN: not clang -O2 -flto -fpass-plugin=%fi_plugin -c -o /dev/null %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=LTO
-// RUN: clang -O2 -flto=thin -fpass-plugin=%fi_plugin -c -o /dev/null %S/../runtime/fi_trap.c
+// RUN: clang -O2 -flto=thin -fpass-plugin=%fi_plugin -c -o /dev/null %S/../../runtime/fi_trap.c
 // LTO: fi-harden doesn't support -flto: link-time optimisation would weaken the checks
 
 __attribute__((annotate("fi_harden"))) int check_pin(int a, int b) {

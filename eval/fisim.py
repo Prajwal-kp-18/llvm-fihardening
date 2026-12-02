@@ -135,9 +135,8 @@ def flip(reg, bit):
     return f
 
 
-def written(sim, addr, size):
+def written(insn):
     """(reg, bit) pairs a flip after this instruction can hit."""
-    insn = next(sim.cs.disasm(bytes(sim.uc.mem_read(addr, size)), addr))
     for r in insn.regs_access()[1]:
         name = insn.reg_name(r)
         if name in REGS:
@@ -154,13 +153,16 @@ def campaign(path, func, verbose=False):
     res = collections.defaultdict(collections.Counter)
     for i in window:
         addr, size = trace[i]
+        # Once per executed instruction, in trace order: Capstone carries Thumb-2
+        # IT-block state from one disasm call to the next, so decoding an
+        # instruction again would shift it for the rest of the block.
+        insn = next(sim.cs.disasm(bytes(sim.uc.mem_read(addr, size)), addr))
         faults = [("skip", skip(addr, size))]
-        faults += [(f"flip {r}:{b}", flip(r, b)) for r, b in written(sim, addr, size)]
+        faults += [(f"flip {r}:{b}", flip(r, b)) for r, b in written(insn)]
         for name, fault in faults:
             out = sim.run(i, fault, budget)
             res[name.split()[0]][out] += 1
             if verbose and out != gold:
-                insn = next(sim.cs.disasm(bytes(sim.uc.mem_read(addr, size)), addr))
                 print(f"  #{i} {addr:#x} {insn.mnemonic} {insn.op_str}: {name} -> {out}")
     return res, gold, sim, trace, window
 

@@ -51,6 +51,14 @@
 // NOCMP: ok boot: 2 promised, 2 found
 // NONE: no fi-harden remarks in
 
+// An object for an architecture the audit can't read (clang's default target
+// on an x86-64 host) is refused, not reported as missing checks.
+// RUN: clang --target=x86_64-linux-gnu -O2 -fpass-plugin=%fi_plugin -c -o %t.x86.o %s \
+// RUN:   -fsave-optimization-record -foptimization-record-file=%t.x86.yaml
+// RUN: not %audit %t.x86.o %t.x86.yaml 2>&1 | FileCheck %s --check-prefix=X86
+// X86: can't audit elf64-x86-64 objects: only AArch64 and Arm (Thumb-2)
+// X86-NOT: FAIL
+
 #define H __attribute__((annotate("fi_harden")))
 void grant(void);
 void a(void);

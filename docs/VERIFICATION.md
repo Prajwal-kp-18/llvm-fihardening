@@ -72,8 +72,8 @@ The tool catches what it's for. With the plugin changed so that compares' users 
 value, or so that every check traps, both seeds it was tried on failed at x86-64 `-O0` and `-O2`
 (a different checksum; exit -4, SIGILL from `ud2`).
 
-`test/difftest.test` runs seeds 1 to 10 at `-O0` and `-O2` on every `check-fi`, and
-`test/difftest-csmith.test` runs Csmith seeds 1 to 5 when `csmith` is installed (CI installs it).
+`test/binary/difftest.test` runs seeds 1 to 10 at `-O0` and `-O2` on every `check-fi`, and
+`test/binary/difftest-csmith.test` runs Csmith seeds 1 to 5 when `csmith` is installed (CI installs it).
 
 ```sh
 eval/difftest.py build/FIHarden.so 1 200 native-O0 native-O2 a64-O2 t2-O2

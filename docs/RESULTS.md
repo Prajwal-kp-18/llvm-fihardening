@@ -30,7 +30,7 @@ countermeasures.
 
 The simulator is checked twice: on all 16 builds below, stopping the golden run at any instruction
 and resuming it reproduces it exactly, and an independent simulator, ARMORY, agrees on the skip
-counts (below). `test/fisim.c` runs it on a small PIN check in every `check-fi` (when Python
+counts (below). `test/binary/fisim.c` runs it on a small PIN check in every `check-fi` (when Python
 has Unicorn and Capstone).
 
 ## VerifyPIN
