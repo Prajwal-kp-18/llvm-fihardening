@@ -4,7 +4,7 @@
 ; With all, one remark per defined function; declarations are never touched.
 ; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all>' -pass-remarks=fi-harden \
 ; RUN:   -disable-output %s 2>&1 | FileCheck %s --implicit-check-not=hardening
-; CHECK: remark: {{.*}}hardening f: branches, compares
+; CHECK: remark: {{.*}}hardening f: branches, compares, dataflow
 
 define i32 @f(i32 %a, i32 %b) {
   %c = icmp eq i32 %a, %b

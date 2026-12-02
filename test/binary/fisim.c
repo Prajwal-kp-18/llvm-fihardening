@@ -8,6 +8,10 @@
 // RUN: clang --target=thumbv7m-none-eabi -mcpu=cortex-m3 -O2 -ffreestanding -nostdlib \
 // RUN:   -fuse-ld=lld -T %S/../../eval/cm/cm.ld %S/../../eval/cm/start.c %s -o %t.hard.elf \
 // RUN:   -fpass-plugin=%fi_plugin
+// RUN: clang --target=thumbv7m-none-eabi -mcpu=cortex-m3 -O2 -ffreestanding -nostdlib \
+// RUN:   -fuse-ld=lld -T %S/../../eval/cm/cm.ld %S/../../eval/cm/start.c %s -o %t.df.elf \
+// RUN:   -fpass-plugin=%fi_plugin -mllvm -fi-harden=dataflow
+// RUN: %python %S/../../eval/fisim.py %t.df.elf check | FileCheck --check-prefix=DF %s
 // RUN: %python %S/../../eval/fisim.py %t.plain.elf check | FileCheck --check-prefix=PLAIN %s
 // RUN: %python %S/../../eval/fisim.py %t.hard.elf check | FileCheck --check-prefix=HARD %s
 
@@ -24,6 +28,10 @@
 // HARD: golden: ret=0,
 // Outcomes print sorted (crash, ret=0, ret=1, ..., timeout, trap): no ret=1.
 // HARD: skip: {{[0-9]+ faults, (crash [0-9]+, )?ret=0 [0-9]+, (timeout [0-9]+, )?trap [1-9]}}
+// HARD: flip: {{[0-9]+ faults, (crash [0-9]+, )?ret=0 [0-9]+, (timeout [0-9]+, )?trap [1-9]}}
+// DF: golden: ret=0,
+// DF: skip: {{[0-9]+ faults, (crash [0-9]+, )?ret=0 [0-9]+, (timeout [0-9]+, )?trap [1-9]}}
+// DF: flip: {{[0-9]+ faults, (crash [0-9]+, )?ret=0 [0-9]+, (timeout [0-9]+, )?trap [1-9]}}
 
 unsigned char pin[4] = {1, 2, 3, 0};
 static const unsigned char ref[4] = {1, 2, 3, 4};

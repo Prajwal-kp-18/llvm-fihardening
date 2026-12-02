@@ -1,4 +1,4 @@
-; fi-harden<...> selects countermeasures; naming none means all of them. all
+; fi-harden<...> selects countermeasures; naming none means branches, compares and dataflow. all
 ; hardens every defined function instead of only the marked ones.
 ; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;branches>' -pass-remarks=fi-harden \
 ; RUN:   -disable-output %s 2>&1 | FileCheck %s --check-prefix=BRANCHES
@@ -7,7 +7,7 @@
 ; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;compares;branches>' -pass-remarks=fi-harden \
 ; RUN:   -disable-output %s 2>&1 | FileCheck %s --check-prefix=BOTH
 ; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all>' -pass-remarks=fi-harden \
-; RUN:   -disable-output %s 2>&1 | FileCheck %s --check-prefix=BOTH
+; RUN:   -disable-output %s 2>&1 | FileCheck %s --check-prefix=DEFAULT
 
 ; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;dataflow>' -pass-remarks=fi-harden \
 ; RUN:   -disable-output %s 2>&1 | FileCheck %s --check-prefix=DATAFLOW
@@ -16,6 +16,7 @@
 ; COMPARES: hardening f: compares{{$}}
 ; BOTH: hardening f: branches, compares{{$}}
 ; DATAFLOW: hardening f: dataflow{{$}}
+; DEFAULT: hardening f: branches, compares, dataflow{{$}}
 
 ; The parsed parameters print back in pipeline syntax.
 ; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<compares;branches>' -print-pipeline-passes \
@@ -28,7 +29,10 @@
 ; RUN:   -disable-output %s | FileCheck %s --check-prefix=PRINT-TRAP
 ; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<dataflow;compares;branches>' -print-pipeline-passes \
 ; RUN:   -disable-output %s | FileCheck %s --check-prefix=PRINT-DF
+; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<>' -print-pipeline-passes \
+; RUN:   -disable-output %s | FileCheck %s --check-prefix=PRINT-DEFAULT
 ; PRINT-DF: fi-harden<branches;compares;dataflow>
+; PRINT-DEFAULT: fi-harden<branches;compares;dataflow>
 ; PRINT: fi-harden<branches;compares>
 ; PRINT-ALL: fi-harden<all;branches>
 ; PRINT-LIST: fi-harden<allowlist=list.txt;compares>

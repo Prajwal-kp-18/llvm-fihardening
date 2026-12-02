@@ -3,13 +3,13 @@
 // branched on and returned, so A and B both apply to it. -O0 inputs drop
 // optnone, so llc optimises them too.
 // RUN: clang --target=aarch64-linux-gnu -O0 -Xclang -disable-O0-optnone -fno-discard-value-names \
-// RUN:   -fpass-plugin=%fi_plugin -S -emit-llvm -o %t.a64.O0.ll %s
+// RUN:   -fpass-plugin=%fi_plugin -mllvm -fi-harden=branches,compares -S -emit-llvm -o %t.a64.O0.ll %s
 // RUN: clang --target=aarch64-linux-gnu -O2 -fno-discard-value-names \
-// RUN:   -fpass-plugin=%fi_plugin -S -emit-llvm -o %t.a64.O2.ll %s
+// RUN:   -fpass-plugin=%fi_plugin -mllvm -fi-harden=branches,compares -S -emit-llvm -o %t.a64.O2.ll %s
 // RUN: clang --target=thumbv7m-none-eabi -O0 -Xclang -disable-O0-optnone -fno-discard-value-names \
-// RUN:   -fpass-plugin=%fi_plugin -S -emit-llvm -o %t.t2.O0.ll %s
+// RUN:   -fpass-plugin=%fi_plugin -mllvm -fi-harden=branches,compares -S -emit-llvm -o %t.t2.O0.ll %s
 // RUN: clang --target=thumbv7m-none-eabi -O2 -fno-discard-value-names \
-// RUN:   -fpass-plugin=%fi_plugin -S -emit-llvm -o %t.t2.O2.ll %s
+// RUN:   -fpass-plugin=%fi_plugin -mllvm -fi-harden=branches,compares -S -emit-llvm -o %t.t2.O2.ll %s
 // RUN: FileCheck %s --check-prefix=IR < %t.a64.O0.ll
 // RUN: FileCheck %s --check-prefix=IR < %t.a64.O2.ll
 // RUN: FileCheck %s --check-prefix=IR < %t.t2.O0.ll

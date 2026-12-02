@@ -5,9 +5,9 @@
 ; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;compares>' -pass-remarks=fi-harden \
 ; RUN:   -pass-remarks-missed=fi-harden -disable-output %s 2>&1 | FileCheck %s --check-prefix=REMARK
 ; Every kind lowers on both targets, with A on too.
-; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all>' %s \
+; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;branches;compares>' %s \
 ; RUN:   | llc -O2 -mtriple=aarch64-linux-gnu -o /dev/null
-; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all>' %s \
+; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;branches;compares>' %s \
 ; RUN:   | llc -O2 -mtriple=thumbv7m-none-eabi -o /dev/null
 
 ; Without compares, compares are left alone.

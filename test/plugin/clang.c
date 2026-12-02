@@ -4,7 +4,7 @@
 // RUN:   | FileCheck %s --implicit-check-not='remark: hardening'
 // RUN: clang -O0 -fpass-plugin=%fi_plugin -Rpass=fi-harden -S -o /dev/null %s 2>&1 \
 // RUN:   | FileCheck %s --implicit-check-not='remark: hardening'
-// CHECK: remark: hardening check_pin: branches, compares
+// CHECK: remark: hardening check_pin: branches, compares, dataflow
 
 // It's the last pass that changes function bodies: after it come only
 // module cleanups and remarks. An optimisation after it can undo a check:
@@ -13,8 +13,8 @@
 // RUN:   | FileCheck %s --check-prefix=PIPELINE
 // RUN: clang -O0 -Xclang -disable-O0-optnone -fpass-plugin=%fi_plugin -mllvm -print-pipeline-passes \
 // RUN:   -S -o /dev/null %s | FileCheck %s --check-prefix=PIPELINE-O0
-// PIPELINE: ,fi-harden<branches;compares>,globaldce,constmerge,cg-profile,rel-lookup-table-converter,lower-comment-string,function(annotation-remarks){{$}}
-// PIPELINE-O0: ,fi-harden<branches;compares>,lower-comment-string,function(annotation-remarks){{$}}
+// PIPELINE: ,fi-harden<branches;compares;dataflow>,globaldce,constmerge,cg-profile,rel-lookup-table-converter,lower-comment-string,function(annotation-remarks){{$}}
+// PIPELINE-O0: ,fi-harden<branches;compares;dataflow>,lower-comment-string,function(annotation-remarks){{$}}
 
 // -mllvm -fi-harden takes the same parameters as fi-harden<...>.
 // RUN: clang -O2 -fpass-plugin=%fi_plugin -mllvm -fi-harden=all,branches \
@@ -26,8 +26,8 @@
 // ALL: remark: hardening check_pin: branches{{ }}
 // ALL: remark: hardening helper: branches{{ }}
 // ALL: remark: hardening listed: branches{{ }}
-// LIST: remark: hardening check_pin: branches, compares
-// LIST: remark: hardening listed: branches, compares
+// LIST: remark: hardening check_pin: branches, compares, dataflow
+// LIST: remark: hardening listed: branches, compares, dataflow
 // BAD: invalid fi-harden parameter 'bogus'
 
 // -flto is refused: hardening must follow all IR optimisation, and link-time

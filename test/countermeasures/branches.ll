@@ -26,7 +26,7 @@
 ; LATE-NEXT:    %c.again = icmp eq i32 %a.copy, %b.copy
 
 ; trap=call reaches the handler from these checks too.
-; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;trap=call>' -S %s \
+; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;trap=call;branches;compares>' -S %s \
 ; RUN:   | FileCheck %s --check-prefix=CALL
 ; CALL:      fi.trap:
 ; CALL-NEXT:   call void @fi_trap()

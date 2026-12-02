@@ -60,7 +60,7 @@ struct FIHardenOptions {
 };
 
 // Parses the text between the <> of fi-harden<all;branches;compares>. Naming
-// no countermeasure means every countermeasure. The allowlist is a parameter,
+// no countermeasure means all three. The allowlist is a parameter,
 // not a cl::opt, because opt in LLVM 24 parses its options before it loads
 // plugins.
 Expected<FIHardenOptions> parseOptions(StringRef Params) {
@@ -87,7 +87,7 @@ Expected<FIHardenOptions> parseOptions(StringRef Params) {
             "compares or dataflow");
     }
   if (!Opts.Branches && !Opts.Compares && !Opts.Dataflow)
-    Opts.Branches = Opts.Compares = true;
+    Opts.Branches = Opts.Compares = Opts.Dataflow = true;
   return Opts;
 }
 

@@ -15,7 +15,7 @@
 // RUN: %audit %t.t2.O0.o %t.t2.O0.yaml | FileCheck %s --implicit-check-not=FAIL
 // RUN: %audit %t.t2.O2.o %t.t2.O2.yaml | FileCheck %s --implicit-check-not=FAIL
 
-// Countermeasure C, alone and with A and B (the default is still A+B).
+// Countermeasure C, alone and with A and B (together they are the default).
 // RUN: clang --target=aarch64-linux-gnu -O0 -Xclang -disable-O0-optnone -fpass-plugin=%fi_plugin -mllvm -fi-harden=dataflow \
 // RUN:   -c -o %t.a64.df0.o %s -fsave-optimization-record -foptimization-record-file=%t.a64.df0.yaml
 // RUN: clang --target=aarch64-linux-gnu -O2 -fpass-plugin=%fi_plugin -mllvm -fi-harden=dataflow \
@@ -76,10 +76,10 @@
 // RUN:   -c -o %t.branches.o %s
 // RUN: not %audit %t.branches.o %t.t2.O2.yaml | FileCheck %s --check-prefix=NOCMP
 // RUN: not %audit %t.plain.o %t.plain.yaml 2>&1 | FileCheck %s --check-prefix=NONE
-// LOST: FAIL and3: 3 promised, 0 found
+// LOST: FAIL and3: 4 promised, 0 found
 // LOST: FAIL verify_pin: {{[0-9]+}} promised, 0 found
-// NOCMP: FAIL and3: 3 promised, 0 found
-// NOCMP: ok boot: 2 promised, 2 found
+// NOCMP: FAIL and3: 4 promised, 0 found
+// NOCMP: FAIL boot: 4 promised, 2 found
 // NONE: no fi-harden remarks in
 
 // An object for an architecture the audit can't read (clang's default target
