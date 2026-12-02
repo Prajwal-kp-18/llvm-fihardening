@@ -13,8 +13,10 @@
 // With all, every caller is hardened too, so inlining stays allowed.
 // RUN: clang -O2 -fpass-plugin=%fi_plugin -mllvm -fi-harden=all -S -emit-llvm -o - %s \
 // RUN:   | FileCheck %s --check-prefix=ALL
+// The trap must be caller's own, not the next function's.
 // ALL-LABEL: define {{.*}} @caller(
 // ALL-NOT:     call {{.*}} @verify
+// ALL-NOT:     {{^}}}
 // ALL:         call void @llvm.trap()
 
 // always_inline asks for the opposite.
@@ -33,10 +35,12 @@ static __attribute__((annotate("fi_harden"))) int verify_static(int pin,
   return pin == secret;
 }
 
-void caller(int pin) {
+// Two inputs, so the inlined compares can't merge into a switch, which
+// branches leaves alone.
+void caller(int pin, int code) {
   if (verify(pin, 1234))
     grant();
-  if (verify_static(pin, 4321))
+  if (verify_static(code, 4321))
     grant();
 }
 

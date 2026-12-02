@@ -271,7 +271,10 @@ own `__builtin_trap`, which can only make it count more.
 - **What's skipped.** `switch`, compares on vectors or values over 64 bits, and branch conditions
   that aren't compares (checked through a copy of the `i1` only). A compare with an `undef` operand
   keeps it as an immediate on both sides, and the backend may pick different values (UB input
-  anyway).
+  anyway). Vectors happen in ordinary code: at `-O2` on AArch64 and x86-64 the
+  byte loop of `verify_pin` in [`test/binary/audit.c`](../test/binary/audit.c) is vectorised into
+  one `<4 x i8>` compare of all four digits, which isn't re-checked; only its reduced result is.
+  Thumb-2 has no vector unit, so the Cortex-M results don't hit this.
 - **Clones.** IPO clones, such as function specialisation and hot/cold splitting, would be
   unannotated and unhardened. None appeared in the test programs at `-O2` or `-O3`.
 - **Side channels.** Computing a secret-dependent compare again, and its inverse, may leak more

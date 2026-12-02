@@ -182,7 +182,8 @@ the details):
   a local still gets a wrong PIN accepted. Data-flow duplication, not built yet, is the answer to
   both.
 - **Only marked functions.** Unmarked callers, `switch`, compares on vectors or values over 64
-  bits, and IPO clones of marked functions aren't hardened; `-flto` is refused.
+  bits, and IPO clones of marked functions aren't hardened; `-flto` is refused. At `-O2` on AArch64
+  and x86-64 a byte-by-byte PIN loop is vectorised, so only its reduced result is checked.
 - **Side channels.** Recomputing a secret-dependent compare may leak more through power or EM
   (Cojocar et al., CARDIS 2017). Out of scope, and not measured.
 - **Physical faults** aren't measured; simulated ones on a Cortex-M3 are
