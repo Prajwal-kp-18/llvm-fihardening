@@ -13,7 +13,7 @@ config.excludes = ["Inputs"]
 
 # Tools must come from the LLVM the plugin was built against: a plugin only loads into the same
 # major version, and a system clang may be a different one.
-for tool in ["opt", "llc", "clang", "llvm-objdump", "FileCheck", "not", "count"]:
+for tool in ["opt", "llc", "clang", "llvm-objdump", "llvm-mc", "FileCheck", "not", "count"]:
     if not os.path.exists(os.path.join(config.llvm_tools_dir, tool)):
         lit_config.fatal(f"{tool} not found in {config.llvm_tools_dir}")
 config.environment["PATH"] = os.pathsep.join([config.llvm_tools_dir, config.environment["PATH"]])

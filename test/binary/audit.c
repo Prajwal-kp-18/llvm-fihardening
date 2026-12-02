@@ -15,6 +15,37 @@
 // RUN: %audit %t.t2.O0.o %t.t2.O0.yaml | FileCheck %s --implicit-check-not=FAIL
 // RUN: %audit %t.t2.O2.o %t.t2.O2.yaml | FileCheck %s --implicit-check-not=FAIL
 
+// Countermeasure C, alone and with A and B (the default is still A+B).
+// RUN: clang --target=aarch64-linux-gnu -O0 -Xclang -disable-O0-optnone -fpass-plugin=%fi_plugin -mllvm -fi-harden=dataflow \
+// RUN:   -c -o %t.a64.df0.o %s -fsave-optimization-record -foptimization-record-file=%t.a64.df0.yaml
+// RUN: clang --target=aarch64-linux-gnu -O2 -fpass-plugin=%fi_plugin -mllvm -fi-harden=dataflow \
+// RUN:   -c -o %t.a64.df2.o %s -fsave-optimization-record -foptimization-record-file=%t.a64.df2.yaml
+// RUN: clang --target=thumbv7m-none-eabi -O0 -Xclang -disable-O0-optnone -fpass-plugin=%fi_plugin -mllvm -fi-harden=dataflow \
+// RUN:   -c -o %t.t2.df0.o %s -fsave-optimization-record -foptimization-record-file=%t.t2.df0.yaml
+// RUN: clang --target=thumbv7m-none-eabi -O2 -fpass-plugin=%fi_plugin -mllvm -fi-harden=dataflow \
+// RUN:   -c -o %t.t2.df2.o %s -fsave-optimization-record -foptimization-record-file=%t.t2.df2.yaml
+// RUN: clang --target=aarch64-linux-gnu -O2 -fpass-plugin=%fi_plugin -mllvm -fi-harden=branches,compares,dataflow \
+// RUN:   -c -o %t.a64.all.o %s -fsave-optimization-record -foptimization-record-file=%t.a64.all.yaml
+// RUN: clang --target=thumbv7m-none-eabi -O2 -fpass-plugin=%fi_plugin -mllvm -fi-harden=branches,compares,dataflow \
+// RUN:   -c -o %t.t2.all.o %s -fsave-optimization-record -foptimization-record-file=%t.t2.all.yaml
+// RUN: %audit %t.a64.df0.o %t.a64.df0.yaml | FileCheck %s --implicit-check-not=FAIL
+// RUN: %audit %t.a64.df2.o %t.a64.df2.yaml | FileCheck %s --implicit-check-not=FAIL
+// RUN: %audit %t.t2.df0.o %t.t2.df0.yaml | FileCheck %s --implicit-check-not=FAIL
+// RUN: %audit %t.t2.df2.o %t.t2.df2.yaml | FileCheck %s --implicit-check-not=FAIL
+// RUN: %audit %t.a64.all.o %t.a64.all.yaml | FileCheck %s --implicit-check-not=FAIL
+// RUN: %audit %t.t2.all.o %t.t2.all.yaml | FileCheck %s --implicit-check-not=FAIL
+
+// Two adjacent checks merged into one branch by if-conversion (Thumb-2) or a
+// conditional compare (AArch64) still count 2.
+// RUN: llvm-mc -triple=thumbv7m-none-eabi -filetype=obj %S/Inputs/merged-t2.s -o %t.m.t2.o
+// RUN: llvm-mc -triple=aarch64-linux-gnu -filetype=obj %S/Inputs/merged-a64.s -o %t.m.a64.o
+// RUN: %audit %t.m.t2.o %S/Inputs/merged.yaml | FileCheck %s --check-prefix=MERGED
+// RUN: %audit %t.m.a64.o %S/Inputs/merged.yaml | FileCheck %s --check-prefix=MERGED
+// RUN: sed "s/Checks: *'2'/Checks: '3'/" %S/Inputs/merged.yaml > %t.three.yaml
+// RUN: not %audit %t.m.t2.o %t.three.yaml | FileCheck %s --check-prefix=MERGED3
+// MERGED: ok   f: 2 promised, 2 found
+// MERGED3: FAIL f: 3 promised, 2 found
+
 // With trap=call, the trap block gets its own prologue and a call to fi_trap.
 // RUN: clang --target=aarch64-linux-gnu -O2 -fpass-plugin=%fi_plugin -mllvm -fi-harden=trap=call \
 // RUN:   -c -o %t.a64.call.o %s -fsave-optimization-record -foptimization-record-file=%t.a64.call.yaml

@@ -1,0 +1,11 @@
+--- !Passed
+Pass:            fi-harden
+Name:            Dataflow
+Function:        f
+Args:
+  - String:          'data flow duplicated: '
+  - Shadows:         '2'
+  - String:          ' shadows, '
+  - Checks:          '2'
+  - String:          ' checks'
+...

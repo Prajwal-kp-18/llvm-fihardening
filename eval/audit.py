@@ -16,6 +16,14 @@ llvm-objdump and, per function, counts the checks still there:
   edges: it counts 2. llc tail-merges identical check blocks, so several
   decisions can share one; each still counts 2.
 - Every other check (a compare's) counts 1.
+- A check merged with its neighbours counts them too: if-conversion can turn
+  two adjacent checks into `cmp; it eq; cmpeq; bne trap`, and conditional
+  compares into `cmp; ccmp ..., eq; b.ne trap`. Each predicated compare right
+  before a check (walking back over it* instructions) counts 1 more. That is
+  still single-fault safe: skipping the second compare leaves the first
+  one's flags, so a fault needs a second one to pass.
+
+Countermeasure C promises one check per Checks of its Dataflow remark.
 
 It fails if a function counts fewer than its remarks promise, or a hardened
 function is missing. It reads AArch64 and Arm (Thumb-2) objects only, and
@@ -34,6 +42,7 @@ CC = r"(eq|ne|hs|cs|lo|cc|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)"
 CONDITIONAL = re.compile(rf"(b\.{CC}|b{CC}(\.w)?|cbn?z|tbn?z|bx{CC}|pop{CC}(\.w)?)$")
 JUMP = re.compile(r"b(\.w)?$")
 TRAP = re.compile(r"brk$|trap$")
+PREDICATED = re.compile(rf"(cm[pn]{CC}(\.w)?|ccm[pn])$")
 TARGET = re.compile(r"0x([0-9a-f]+) <")
 SITES = {"Branch": 2, "Compare": 1}
 
@@ -43,9 +52,11 @@ def promised(remarks):
     want = {}
     for doc in open(remarks).read().split("\n--- "):
         keys = dict(re.findall(r"^(Pass|Name|Function):\s+'?([^'\n]*)'?$", doc, re.M))
+        checks = re.search(r"^  - Checks:\s+'?(\d+)", doc, re.M)
         if keys.get("Pass") == "fi-harden" and "Function" in keys:
             fn = keys["Function"]
-            want[fn] = want.get(fn, 0) + SITES.get(keys["Name"], 0)
+            n = int(checks[1]) if keys["Name"] == "Dataflow" and checks else SITES.get(keys["Name"], 0)
+            want[fn] = want.get(fn, 0) + n
     return want
 
 
@@ -120,7 +131,17 @@ def count(insns):
         if all(j in checks for j in firsts):
             covered += 1
             reached.update(firsts)
-    return 2 * covered + len(checks - reached)
+    merged = 0
+    for i in checks:
+        j = i - 1
+        while j >= 0 and insns[j][1].startswith("it"):
+            j -= 1
+        while j >= 0 and PREDICATED.match(insns[j][1]):
+            merged += 1
+            j -= 1
+            while j >= 0 and insns[j][1].startswith("it"):
+                j -= 1
+    return 2 * covered + len(checks - reached) + merged
 
 
 def main():
