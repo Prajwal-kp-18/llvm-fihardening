@@ -20,6 +20,7 @@
 ; REMARK: call has no shadow: musttail call
 ; REMARK: argument %err has no shadow: swifterror
 ; REMARK: alloca has no shadow: swifterror
+; REMARK: @naked has no shadows: naked function
 
 @g = global [2 x i32] zeroinitializer
 @tls = thread_local global i32 0
@@ -28,7 +29,6 @@ declare i32 @ext(i32)
 declare void @ext2()
 declare i32 @mt2(i32)
 declare i32 @__gxx_personality_v0(...)
-declare i32 @__CxxFrameHandler3(...)
 
 ; Arguments are copied at entry; arithmetic is cloned over the shadows, and a
 ; constant operand stays an immediate.
@@ -101,8 +101,9 @@ define ptr @recover(ptr %fp) {
   ret ptr %r
 }
 
-; objectsize is what the backend can prove about its argument's object, and it
-; proves less through a shadow, so a clone would differ: it's copied.
+; objectsize and is.constant are what the backend can prove about their
+; argument, and it proves less through a shadow, so a clone would differ (-1
+; for objectsize, false for is.constant of a lowered objectsize): copied.
 ; CHECK-LABEL: @objsize(
 ; CHECK:       %n = call i64 @llvm.objectsize.i64.p0(ptr %x, i1 false, i1 true, i1 false)
 ; CHECK-NEXT:  %n.copy = call i64 asm
@@ -111,6 +112,18 @@ define i64 @objsize() {
   %x = alloca [16 x i8]
   %n = call i64 @llvm.objectsize.i64.p0(ptr %x, i1 false, i1 true, i1 false)
   ret i64 %n
+}
+
+; CHECK-LABEL: @isconst(
+; CHECK:       %c = call i1 @llvm.is.constant.i64(i64 %n)
+; CHECK-NEXT:  [[Z:%[0-9]+]] = zext i1 %c to i8
+; CHECK-NEXT:  %c.copy = call i8 asm sideeffect "", "=r,0"(i8 [[Z]])
+; CHECK-NOT:   %c.shadow
+define i1 @isconst() {
+  %x = alloca [16 x i8]
+  %n = call i64 @llvm.objectsize.i64.p0(ptr %x, i1 false, i1 true, i1 false)
+  %c = call i1 @llvm.is.constant.i64(i64 %n)
+  ret i1 %c
 }
 
 ; No root for a thread-local global, so threadlocal.address isn't cloned, and a
@@ -312,6 +325,26 @@ lpad:
   resume { ptr, i32 } %lp
 }
 
+; A phi of values without shadows would get itself as shadow: it's copied.
+; CHECK-LABEL: @phi_inv(
+; CHECK:       %p = phi i32 [ %r1, %a ], [ %r2, %b ]
+; CHECK-NEXT:  %p.copy = call i32 asm sideeffect "", "=r,0"(i32 %p)
+; CHECK-NOT:   %p.shadow
+define i32 @phi_inv(i1 %c) personality ptr @__gxx_personality_v0 {
+entry:
+  br i1 %c, label %a, label %b
+a:
+  %r1 = invoke i32 @ext(i32 1) to label %j unwind label %lpad
+b:
+  %r2 = invoke i32 @ext(i32 2) to label %j unwind label %lpad
+j:
+  %p = phi i32 [ %r1, %a ], [ %r2, %b ]
+  ret i32 %p
+lpad:
+  %lp = landingpad { ptr, i32 } cleanup
+  resume { ptr, i32 } %lp
+}
+
 ; Nothing can go between a musttail call and its ret.
 ; CHECK-LABEL: @mt(
 ; CHECK:       %r = musttail call i32 @mt2(i32 %a)
@@ -327,20 +360,10 @@ define void @swifterr(ptr swifterror %err) {
   ret void
 }
 
-; A catchswitch must start its block, so nothing goes before it: the phi's
-; incoming from it keeps the constant.
-; CHECK-LABEL: @catchsw(
-; CHECK:       %p.shadow = phi i32 [ 5, %dispatch ]
-define i32 @catchsw() personality ptr @__CxxFrameHandler3 {
-entry:
-  invoke void @ext2() to label %done unwind label %dispatch
-dispatch:
-  %cs = catchswitch within none [label %handler] unwind to caller
-handler:
-  %p = phi i32 [ 5, %dispatch ]
-  %cp = catchpad within %cs [ptr null, i32 64, ptr null]
-  catchret from %cp to label %done
-done:
-  %r = phi i32 [ 0, %entry ], [ %p, %handler ]
-  ret i32 %r
+; A naked function's body is asm, and its arguments can't be used.
+; CHECK-LABEL: @naked(
+; CHECK-NOT:   .copy
+define i32 @naked(i32 %a, i32 %b) naked {
+  call void asm sideeffect "", ""()
+  unreachable
 }

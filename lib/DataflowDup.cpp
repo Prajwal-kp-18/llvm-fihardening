@@ -68,8 +68,9 @@ static StringRef whyNoCopy(const Value *V) {
 // gets a copy of its result:
 // - freeze: two freezes of undef may pick different values;
 // - alloca: a second alloca would be another object;
-// - calls, except pure intrinsics. llvm.objectsize is what the backend can
-//   prove about its argument's object, and through a shadow it proves less;
+// - calls, except pure intrinsics. llvm.objectsize and llvm.is.constant are
+//   what the backend can prove about their argument, and through a shadow it
+//   proves less: objectsize becomes -1, is.constant false;
 // - FP with contract, reassoc or afn: the backend may fuse or reassociate one
 //   chain and not the other, and they'd round differently.
 static bool clonable(const Instruction &I) {
@@ -77,7 +78,8 @@ static bool clonable(const Instruction &I) {
     return false;
   if (isa<CallInst>(I)) {
     auto *II = dyn_cast<IntrinsicInst>(&I);
-    if (!II || II->getIntrinsicID() == Intrinsic::objectsize)
+    if (!II || II->getIntrinsicID() == Intrinsic::objectsize ||
+        II->getIntrinsicID() == Intrinsic::is_constant)
       return false;
   }
   if (auto *FP = dyn_cast<FPMathOperator>(&I))
@@ -104,6 +106,15 @@ public:
       : F(F), C(C), ORE(ORE) {}
 
   bool run() {
+    // A naked function's body is asm, and its arguments can't be used.
+    if (F.hasFnAttribute(Attribute::Naked)) {
+      ORE.emit([&] {
+        return OptimizationRemarkMissed(DEBUG_TYPE, "NoShadow", &F)
+               << "@" << F.getName() << " has no shadows: naked function";
+      });
+      return false;
+    }
+
     ReversePostOrderTraversal<Function *> RPOT(&F);
     SmallVector<BasicBlock *> Blocks(RPOT.begin(), RPOT.end());
     SmallPtrSet<BasicBlock *, 16> Live(Blocks.begin(), Blocks.end());
@@ -319,6 +330,7 @@ private:
   // original value.
   void fill(PHINode *PN, PHINode *S) {
     SmallDenseMap<BasicBlock *, Value *, 4> Done;
+    bool Same = true;
     for (unsigned I = 0, E = PN->getNumIncomingValues(); I != E; ++I) {
       BasicBlock *Pred = PN->getIncomingBlock(I);
       Value *V = PN->getIncomingValue(I);
@@ -331,7 +343,27 @@ private:
                        : shadowOf(V, B);
       }
       S->addIncoming(It->second, Pred);
+      Same &= It->second == V;
     }
+    if (!Same)
+      return;
+
+    // S would be PN again (say, invoke results merged by PN): a copy of PN is
+    // a root instead, after the phis. A catchswitch block has no room for it.
+    BasicBlock *BB = PN->getParent();
+    Value *Copy = PN;
+    if (auto Pos = BB->getFirstInsertionPt(); Pos != BB->end()) {
+      IRBuilder<> B(BB, Pos);
+      B.SetCurrentDebugLocation(PN->getDebugLoc());
+      Copy = fiharden::opaqueCopy(B, PN);
+      Shadow[PN] = Copy;
+    } else {
+      noShadow(PN, "no room for a copy in a catchswitch block");
+      Shadow.erase(PN);
+      --Shadows;
+    }
+    S->replaceAllUsesWith(Copy);
+    S->eraseFromParent();
   }
 };
 
