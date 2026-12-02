@@ -20,6 +20,14 @@
 // frozen first, in the original too: each use of undef may differ, and both
 // chains must see the same value.
 //
+// Checks go before each sync point, one per operand: a store's address, a
+// call's arguments, a branch's condition, a returned value; also a volatile
+// or atomic store's value. After a simple store, the location is read back
+// through the shadow address and compared with the shadow value, which
+// catches a skipped or misdirected store. FP compares its bits, so NaN equals
+// itself. A constant there goes through an opaque copy, which the check and
+// the use both read: otherwise the backend builds it again for the use.
+//
 //===----------------------------------------------------------------------===//
 
 #include "FIHarden.h"
@@ -29,6 +37,7 @@
 #include "llvm/Analysis/OptimizationRemarkEmitter.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
 
@@ -37,6 +46,7 @@ using namespace llvm;
 #define DEBUG_TYPE "fi-harden"
 
 STATISTIC(NumShadows, "Values given a shadow");
+STATISTIC(NumDataflowChecks, "Values checked against their shadow");
 
 bool fiharden::isShadow(const Instruction &I) {
   return I.getMetadata("fi.shadow");
@@ -88,20 +98,37 @@ static bool clonable(const Instruction &I) {
   return fiharden::skipReason(I).empty();
 }
 
+// The operands that leave the function's registers at I, checked before it.
+// (The walk checks only a simple store's address, and reads the value back
+// after it.) Of the intrinsics, only memory ones count: pure ones are cloned,
+// so their arguments reach a check through the clone, and assume-like ones
+// reach no code.
+// ponytail: intrinsics with other effects (va_start, stackrestore, arm.strex)
+// go unchecked; name them here if hardened code uses them.
+static iterator_range<Use *> leaving(Instruction *I) {
+  Use *Ops = I->op_begin();
+  if (isa<StoreInst, AtomicRMWInst, AtomicCmpXchgInst>(I))
+    return I->operands();
+  if (isa<ReturnInst, CondBrInst, SwitchInst, IndirectBrInst>(I))
+    return {Ops, Ops + std::min(1u, I->getNumOperands())};
+  if (auto *CB = dyn_cast<CallBase>(I);
+      CB && (!isa<IntrinsicInst>(CB) || isa<MemIntrinsic>(CB)))
+    return CB->args();
+  return {Ops, Ops};
+}
+
 namespace {
 
-// One function's shadows.
+// One function's shadows and checks.
 class Dataflow {
   Function &F;
   fiharden::Checker &C;
   OptimizationRemarkEmitter &ORE;
   DenseMap<Value *, Value *> Shadow; // only values with a shadow of their own
   SmallPtrSet<BasicBlock *, 4> Dead;
-
-public:
-  unsigned Shadows = 0; // values given a shadow other than themselves
   unsigned Checks = 0;
 
+public:
   Dataflow(Function &F, fiharden::Checker &C, OptimizationRemarkEmitter &ORE)
       : F(F), C(C), ORE(ORE) {}
 
@@ -115,13 +142,18 @@ public:
       return false;
     }
 
+    // Everything else in F at the end is C's.
+    SmallPtrSet<Instruction *, 32> Original;
+    for (Instruction &I : instructions(F))
+      Original.insert(&I);
+
     ReversePostOrderTraversal<Function *> RPOT(&F);
     SmallVector<BasicBlock *> Blocks(RPOT.begin(), RPOT.end());
     SmallPtrSet<BasicBlock *, 16> Live(Blocks.begin(), Blocks.end());
     for (BasicBlock &BB : F)
       if (!Live.contains(&BB))
         Dead.insert(&BB);
-    bool Froze = freezeUndef(Blocks);
+    freezeUndef(Blocks);
 
     // Collected first: the walk adds instructions.
     SmallVector<Instruction *> Program;
@@ -144,17 +176,55 @@ public:
       });
     }
 
-    for (Instruction *I : Program)
+    for (Instruction *I : Program) {
+      if (auto *SI = dyn_cast<StoreInst>(I); SI && SI->isSimple()) {
+        if (Value *Addr = check(SI, SI->getOperandUse(1)))
+          readBack(SI, Addr);
+        continue;
+      }
+      for (Use &U : leaving(I))
+        check(I, U);
       if (!I->getType()->isVoidTy())
         set(I, build(I));
+    }
 
     for (Instruction *I : Program)
       if (auto *PN = dyn_cast<PHINode>(I))
         if (auto *S = cast_or_null<PHINode>(Shadow.lookup(PN)))
           fill(PN, S);
 
+    // asm sideeffect isn't dead code to the backend, so a copy nothing reads
+    // would stay in the binary: C's instructions without users go, a copy's
+    // casts with it. (Void ones are the checks' branches and the trap.)
+    // ponytail: a dead cycle of shadow phis stays; mark from the checks if
+    // overhead shows one.
+    SmallVector<Instruction *> Mine;
+    for (Instruction &I : instructions(F))
+      if (!Original.contains(&I) && !I.getType()->isVoidTy())
+        Mine.push_back(&I);
+    SmallPtrSet<Value *, 32> Surviving;
+    for (auto &[V, S] : Shadow)
+      Surviving.insert(S);
+    for (bool Erased = true; Erased;) {
+      Erased = false;
+      for (Instruction *&I : reverse(Mine))
+        if (I && I->use_empty()) {
+          Surviving.erase(I);
+          I->eraseFromParent();
+          I = nullptr;
+          Erased = true;
+        }
+    }
+
+    unsigned Shadows = Surviving.size();
     NumShadows += Shadows;
-    return Froze || Shadows;
+    NumDataflowChecks += Checks;
+    ORE.emit([&] {
+      return OptimizationRemark(DEBUG_TYPE, "Dataflow", &F)
+             << "data flow duplicated: " << ore::NV("Shadows", Shadows)
+             << " shadows, " << ore::NV("Checks", Checks) << " checks";
+    });
+    return !Mine.empty();
   }
 
   // V's shadow, V itself if it has none. A global's address is loaded at B
@@ -178,10 +248,70 @@ public:
 
 private:
   void set(Value *V, Value *S) {
+    if (S != V)
+      Shadow[V] = S;
+  }
+
+  Value *unchecked(Instruction *I, unsigned Op, StringRef Why) {
+    ORE.emit([&] {
+      return OptimizationRemarkMissed(DEBUG_TYPE, "Unchecked", I)
+             << I->getOpcodeName() << " operand " << utostr(Op)
+             << " not checked: " << Why;
+    });
+    return nullptr;
+  }
+
+  // Traps before Before unless X equals Y. Integers and pointers compare
+  // directly, FP on its bits.
+  void trapUnlessEqual(IRBuilderBase &B, Value *X, Value *Y,
+                       Instruction *Before) {
+    if (Type *T = X->getType(); T->isFloatingPointTy()) {
+      Type *Int = B.getIntNTy(T->getPrimitiveSizeInBits());
+      X = B.CreateBitCast(X, Int);
+      Y = B.CreateBitCast(Y, Int);
+    }
+    C.trapUnless(B.CreateICmpEQ(X, Y), /*Expected=*/true, Before);
+    ++Checks;
+  }
+
+  // Checks U, an operand of I, against its shadow before I. A constant goes
+  // through a copy, in I too, compared with the constant's shadow. Returns the
+  // shadow, or null if U isn't checked. An intrinsic's or asm's constant is
+  // an immediate (an immarg, an "i" operand), and a branch on a constant
+  // decides nothing: those stay.
+  // ponytail: so memcpy's constant size or global address goes unchecked; a
+  // copy would cost memcpy its inline expansion.
+  Value *check(Instruction *I, Use &U) {
+    auto *K = dyn_cast<Constant>(U);
+    auto *CB = dyn_cast<CallBase>(I);
+    if (K && ((CB && (CB->isInlineAsm() || isa<IntrinsicInst>(CB))) ||
+              isa<CondBrInst, SwitchInst>(I)))
+      return nullptr;
+    if (!fiharden::hasOpaqueCopy(U->getType()))
+      return unchecked(I, U.getOperandNo(), "no opaque copy of its type");
+    IRBuilder<> B(I);
+    Value *V = K ? fiharden::opaqueCopy(B, K) : U.get();
+    Value *S = shadowOf(U, B);
     if (S == V)
+      return unchecked(I, U.getOperandNo(), "no shadow");
+    U.set(V);
+    trapUnlessEqual(B, V, S, I);
+    return S;
+  }
+
+  // Reads SI's location back through the shadow address Addr, after SI, and
+  // traps unless it holds the stored value's shadow.
+  void readBack(StoreInst *SI, Value *Addr) {
+    Value *V = SI->getValueOperand();
+    if (!fiharden::hasOpaqueCopy(V->getType())) {
+      unchecked(SI, 0, "no opaque copy of its type");
       return;
-    Shadow[V] = S;
-    ++Shadows;
+    }
+    Instruction *Next = SI->getNextNode();
+    IRBuilder<> B(Next);
+    B.SetCurrentDebugLocation(SI->getDebugLoc());
+    LoadInst *Back = B.CreateAlignedLoad(V->getType(), Addr, SI->getAlign());
+    trapUnlessEqual(B, Back, shadowOf(V, B), Next);
   }
 
   Value *noShadow(Instruction *I, StringRef Why) {
@@ -202,8 +332,7 @@ private:
   // both chains then share: before the user, or at the end of a phi's
   // predecessor. Not in an EH pad (it must start its block), a freeze, or an
   // assume-like intrinsic (a lifetime marker takes an alloca or poison).
-  bool freezeUndef(ArrayRef<BasicBlock *> Blocks) {
-    bool Changed = false;
+  void freezeUndef(ArrayRef<BasicBlock *> Blocks) {
     for (BasicBlock *BB : Blocks)
       for (Instruction &I : *BB) {
         auto *II = dyn_cast<IntrinsicInst>(&I);
@@ -227,10 +356,8 @@ private:
             PN->setIncomingValueForBlock(Pred, Frozen);
           else
             U.set(Frozen);
-          Changed = true;
         }
       }
-    return Changed;
   }
 
   // I's shadow, right after I, with I's debug location; I if it has none.
@@ -360,7 +487,6 @@ private:
     } else {
       noShadow(PN, "no room for a copy in a catchswitch block");
       Shadow.erase(PN);
-      --Shadows;
     }
     S->replaceAllUsesWith(Copy);
     S->eraseFromParent();

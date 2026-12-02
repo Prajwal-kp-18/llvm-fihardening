@@ -1,10 +1,20 @@
-; Countermeasure C, shadows: every value gets a second copy computed
-; independently of it (a re-load, a clone over its operands' shadows, an
-; opaque copy, a shadow phi), from roots the backend can't see as equal to the
-; original. The checks that compare the two come later.
+; Countermeasure C: every value gets a second copy computed independently of
+; it (a re-load, a clone over its operands' shadows, an opaque copy, a shadow
+; phi), from roots the backend can't see as equal to the original, and checks
+; compare the two where the value leaves the function's registers: stores,
+; calls, branches and returns.
 ; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;dataflow>,verify' -S %s | FileCheck %s
-; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;dataflow>' \
-; RUN:   -pass-remarks-missed=fi-harden -disable-output %s 2>&1 | FileCheck %s --check-prefix=REMARK
+; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;dataflow>' -pass-remarks=fi-harden \
+; RUN:   -pass-remarks-missed=fi-harden -disable-output %s 2>&1 \
+; RUN:   | FileCheck %s --check-prefix=REMARK --implicit-check-not='not checked'
+; A and B leave C's checks and shadows alone, and every kind lowers on both
+; targets with all three.
+; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;branches;compares;dataflow>,verify' \
+; RUN:   -S %s | FileCheck %s --check-prefix=ALL3
+; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;branches;compares;dataflow>' %s \
+; RUN:   | llc -O2 -mtriple=aarch64-linux-gnu -o /dev/null
+; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;branches;compares;dataflow>' %s \
+; RUN:   | llc -O2 -mtriple=thumbv7m-none-eabi -o /dev/null
 
 ; A global's address is loaded from a private constant global, one per global.
 ; None for a thread-local global (its address isn't a link-time constant), an
@@ -16,8 +26,11 @@
 
 ; REMARK-NOT: has no shadow
 ; REMARK: argument %v has no shadow: no opaque copy of its type
+; REMARK: ret operand 0 not checked: no opaque copy of its type
 ; REMARK: invoke has no shadow: result of a terminator
+; REMARK: ret operand 0 not checked: no shadow
 ; REMARK: call has no shadow: musttail call
+; REMARK: ret operand 0 not checked: no shadow
 ; REMARK: argument %err has no shadow: swifterror
 ; REMARK: alloca has no shadow: swifterror
 ; REMARK: @naked has no shadows: naked function
@@ -26,7 +39,7 @@
 @tls = thread_local global i32 0
 
 declare i32 @ext(i32)
-declare void @ext2()
+declare void @ext2(i32, i32)
 declare i32 @mt2(i32)
 declare i32 @__gxx_personality_v0(...)
 
@@ -138,11 +151,20 @@ define i32 @tls_load() {
   ret i32 %v
 }
 
+; A call's result is copied. Each argument is checked before the call, and a
+; constant one goes through a copy, which the check and the call both read:
+; otherwise the backend builds the constant again for the call.
 ; CHECK-LABEL: @call(
+; CHECK:       [[A:%.*]] = icmp eq i32 %a, %a.copy
+; CHECK-NEXT:  br i1 [[A]], label %fi.ok, label %fi.trap
 ; CHECK:       %r = call i32 @ext(i32 %a)
 ; CHECK-NEXT:  {{.*}}%r.copy = call i32 asm
+; CHECK:       [[K:%.*]] = call i32 asm sideeffect "", "=r,0"(i32 5)
+; CHECK:       icmp eq i32 [[K]], 5
+; CHECK:       call void @ext2(i32 %a, i32 [[K]])
 define i32 @call(i32 %a) {
   %r = call i32 @ext(i32 %a)
+  call void @ext2(i32 %a, i32 5)
   ret i32 %r
 }
 
@@ -211,7 +233,8 @@ exit:
   ret i32 %i
 }
 
-; K is 1 for an i1; FP and pointer constants are rooted on their bits.
+; K is 1 for an i1; FP and pointer constants are rooted on their bits. (The
+; store reads %b and %p, so their shadows aren't removed as unused.)
 ; CHECK-LABEL: @phi_kinds(
 ; CHECK:       "=r,0"(i8 0)
 ; CHECK:       xor i1 {{%[0-9]+}}, true
@@ -230,6 +253,7 @@ j:
   %b = phi i1 [ true, %entry ], [ %c, %t ]
   %d = phi double [ 1.0, %entry ], [ %y, %t ]
   %p = phi ptr [ null, %entry ], [ %q, %t ]
+  store i1 %b, ptr %p
   ret double %d
 }
 
@@ -265,13 +289,16 @@ define i32 @undef_op(i32 %a) {
   ret i32 %s
 }
 
-; A phi's undef incoming is frozen at the end of the predecessor.
+; A phi's undef incoming is frozen at the end of the predecessor, before the
+; branch's check.
 ; CHECK-LABEL: @undef_phi(
+; CHECK:       [[C:%[0-9]+]] = trunc i8 %c.copy to i1
 ; CHECK:       [[F:%[0-9]+]] = freeze i32 undef
 ; CHECK-NEXT:  [[FC:%[0-9]+]] = call i32 asm sideeffect "", "=r,0"(i32 [[F]])
-; CHECK-NEXT:  br i1 %c
-; CHECK:       %p = phi i32 [ [[F]], %entry ], [ %x, %t ]
-; CHECK-NEXT:  %p.shadow = phi i32 [ [[FC]], %entry ], [ %x.copy, %t ]
+; CHECK-NEXT:  icmp eq i1 %c, [[C]]
+; CHECK:       br i1 %c, label %t, label %j
+; CHECK:       %p = phi i32 [ [[F]], [[E:%[^ ,]+]] ], [ %x, %t ]
+; CHECK-NEXT:  %p.shadow = phi i32 [ [[FC]], [[E]] ], [ %x.copy, %t ]
 define i32 @undef_phi(i1 %c, i32 %x) {
 entry:
   br i1 %c, label %t, label %j
@@ -310,6 +337,7 @@ define i32 @aload(ptr %p) {
   ret i32 %v
 }
 
+; A vector has no opaque copy: no shadow, and its ret isn't checked.
 define <4 x i32> @vec(<4 x i32> %v) {
   ret <4 x i32> %v
 }
@@ -327,7 +355,7 @@ lpad:
 
 ; A phi of values without shadows would get itself as shadow: it's copied.
 ; CHECK-LABEL: @phi_inv(
-; CHECK:       %p = phi i32 [ %r1, %a ], [ %r2, %b ]
+; CHECK:       %p = phi i32 [ %r1, {{%[^ ,]+}} ], [ %r2, {{%[^ ,]+}} ]
 ; CHECK-NEXT:  %p.copy = call i32 asm sideeffect "", "=r,0"(i32 %p)
 ; CHECK-NOT:   %p.shadow
 define i32 @phi_inv(i1 %c) personality ptr @__gxx_personality_v0 {
@@ -345,8 +373,10 @@ lpad:
   resume { ptr, i32 } %lp
 }
 
-; Nothing can go between a musttail call and its ret.
+; Nothing can go between a musttail call and its ret: its arguments are
+; checked before it, and nothing after it.
 ; CHECK-LABEL: @mt(
+; CHECK:       icmp eq i32 %a, %a.copy
 ; CHECK:       %r = musttail call i32 @mt2(i32 %a)
 ; CHECK-NEXT:  ret i32 %r
 define i32 @mt(i32 %a) {
@@ -366,4 +396,220 @@ define void @swifterr(ptr swifterror %err) {
 define i32 @naked(i32 %a, i32 %b) naked {
   call void asm sideeffect "", ""()
   unreachable
+}
+
+; A simple store: the address is checked before it, and the location read back
+; through the shadow address after it and compared with the shadow value.
+; REMARK:      hardening store: dataflow
+; REMARK-NEXT: data flow duplicated: 2 shadows, 2 checks
+; CHECK-LABEL: @store(
+; CHECK:       [[A:%.*]] = icmp eq ptr %p, %p.copy
+; CHECK-NEXT:  br i1 [[A]], label %fi.ok, label %fi.trap
+; CHECK:       store i32 %v, ptr %p, align 4
+; CHECK-NEXT:  [[RB:%.*]] = load i32, ptr %p.copy, align 4
+; CHECK-NEXT:  [[V:%.*]] = icmp eq i32 [[RB]], %v.copy
+; CHECK-NEXT:  br i1 [[V]], label %fi.ok{{[0-9]+}}, label %fi.trap
+define void @store(ptr %p, i32 %v) {
+  store i32 %v, ptr %p, align 4
+  ret void
+}
+
+; A constant address goes through a copy, checked against the global's root;
+; the location is read back through the root and compared with the constant.
+; CHECK-LABEL: @store_const(
+; CHECK:       %g.copy = call ptr asm sideeffect "", "=r,0"(ptr @g)
+; CHECK-NEXT:  %g.root = load ptr, ptr @g.fi.addr
+; CHECK-NEXT:  [[A:%.*]] = icmp eq ptr %g.copy, %g.root
+; CHECK-NEXT:  br i1 [[A]], label %fi.ok, label %fi.trap
+; CHECK:       store i32 1, ptr %g.copy
+; CHECK-NEXT:  [[RB:%.*]] = load i32, ptr %g.root
+; CHECK-NEXT:  icmp eq i32 [[RB]], 1
+define void @store_const() {
+  store i32 1, ptr @g
+  ret void
+}
+
+; FP compares its bits, so a NaN equals itself.
+; CHECK-LABEL: @store_nan(
+; CHECK:       store double +qnan, ptr %p
+; CHECK-NEXT:  [[RB:%.*]] = load double, ptr %p.copy
+; CHECK-NEXT:  [[B:%.*]] = bitcast double [[RB]] to i64
+; CHECK-NEXT:  icmp eq i64 [[B]], 9221120237041090560
+define void @store_nan(ptr %p) {
+  store double 0x7FF8000000000000, ptr %p
+  ret void
+}
+
+; A volatile or atomic store isn't read back, which would be a second
+; volatile or atomic access: its value is checked before it too, a constant one
+; through a copy.
+; CHECK-LABEL: @vstore(
+; CHECK:       icmp eq i32 %v, %v.copy
+; CHECK:       icmp eq ptr %p, %p.copy
+; CHECK:       store volatile i32 %v, ptr %p
+; CHECK:       [[K:%.*]] = call i32 asm sideeffect "", "=r,0"(i32 7)
+; CHECK:       icmp eq i32 [[K]], 7
+; CHECK:       store volatile i32 [[K]], ptr %p
+; CHECK:       icmp eq i32 %v, %v.copy
+; CHECK:       icmp eq ptr %p, %p.copy
+; CHECK:       store atomic i32 %v, ptr %p release
+; CHECK-NOT:   load
+define void @vstore(ptr %p, i32 %v) {
+  store volatile i32 %v, ptr %p
+  store volatile i32 7, ptr %p
+  store atomic i32 %v, ptr %p release, align 4
+  ret void
+}
+
+; atomicrmw and cmpxchg: the address and values are checked before, nothing is
+; read back, and the result is copied.
+; CHECK-LABEL: @rmw(
+; CHECK:       icmp eq ptr %p, %p.copy
+; CHECK:       icmp eq i32 %v, %v.copy
+; CHECK:       %o = atomicrmw add ptr %p, i32 %v seq_cst
+; CHECK-NEXT:  %o.copy = call i32 asm
+; CHECK-NOT:   load
+define i32 @rmw(ptr %p, i32 %v) {
+  %o = atomicrmw add ptr %p, i32 %v seq_cst
+  ret i32 %o
+}
+
+; REMARK:      cmpxchg has no shadow: no opaque copy of its type
+; CHECK-LABEL: @cas(
+; CHECK:       icmp eq ptr %p, %p.copy
+; CHECK:       icmp eq i32 %e, %e.copy
+; CHECK:       icmp eq i32 %n, %n.copy
+; CHECK:       cmpxchg ptr %p, i32 %e, i32 %n seq_cst seq_cst
+; CHECK-NOT:   load
+define void @cas(ptr %p, i32 %e, i32 %n) {
+  %r = cmpxchg ptr %p, i32 %e, i32 %n seq_cst seq_cst
+  ret void
+}
+
+; CHECK-LABEL: @ibr(
+; CHECK:       [[A:%.*]] = icmp eq ptr %a, %a.copy
+; CHECK-NEXT:  br i1 [[A]], label %fi.ok, label %fi.trap
+; CHECK:       indirectbr ptr %a, [label %x]
+define void @ibr(ptr %a) {
+  indirectbr ptr %a, [label %x]
+x:
+  ret void
+}
+
+; An asm's constant stays: it may be an immediate ("i").
+; CHECK-LABEL: @asm(
+; CHECK:       icmp eq i32 %a, %a.copy
+; CHECK-NOT:   "=r,0"(i32 3)
+; CHECK:       call void asm sideeffect "", "r,i"(i32 %a, i32 3)
+define void @asm(i32 %a) {
+  call void asm sideeffect "", "r,i"(i32 %a, i32 3)
+  ret void
+}
+
+; An immarg stays the immediate.
+; CHECK-LABEL: @memcpy(
+; CHECK:       icmp eq ptr %d, %d.copy
+; CHECK:       icmp eq ptr %s, %s.copy
+; CHECK:       icmp eq i64 %n, %n.copy
+; CHECK:       call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %s, i64 %n, i1 false)
+define void @memcpy(ptr %d, ptr %s, i64 %n) {
+  call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %s, i64 %n, i1 false)
+  ret void
+}
+
+; A returned constant goes through a copy too.
+; CHECK-LABEL: @ret1(
+; CHECK:       [[K:%.*]] = call i32 asm sideeffect "", "=r,0"(i32 1)
+; CHECK-NEXT:  [[C:%.*]] = icmp eq i32 [[K]], 1
+; CHECK-NEXT:  br i1 [[C]], label %fi.ok, label %fi.trap
+; CHECK:       ret i32 [[K]]
+define i32 @ret1() {
+  ret i32 1
+}
+
+; CHECK-LABEL: @retf(
+; CHECK:       [[X:%[0-9]+]] = bitcast i64 %x.copy to double
+; CHECK:       [[Y:%[0-9]+]] = bitcast i64 %y.copy to double
+; CHECK:       %s = fadd double %x, %y
+; CHECK-NEXT:  %s.shadow = fadd double [[X]], [[Y]]
+; CHECK-NEXT:  [[O:%.*]] = bitcast double %s to i64
+; CHECK-NEXT:  [[S:%.*]] = bitcast double %s.shadow to i64
+; CHECK-NEXT:  icmp eq i64 [[O]], [[S]]
+define double @retf(double %x, double %y) {
+  %s = fadd double %x, %y
+  ret double %s
+}
+
+; CHECK-LABEL: @br(
+; CHECK:       %c.shadow = icmp eq i32 %a.copy, %b.copy
+; CHECK-NEXT:  [[C:%.*]] = icmp eq i1 %c, %c.shadow
+; CHECK-NEXT:  br i1 [[C]], label %fi.ok, label %fi.trap
+; CHECK:       br i1 %c, label %t, label %f
+define void @br(i32 %a, i32 %b) {
+  %c = icmp eq i32 %a, %b
+  br i1 %c, label %t, label %f
+t:
+  ret void
+f:
+  ret void
+}
+
+; A branch on a constant decides nothing.
+; CHECK-LABEL: @brconst(
+; CHECK-NEXT:  br i1 true, label %t, label %f
+define void @brconst() {
+  br i1 true, label %t, label %f
+t:
+  ret void
+f:
+  ret void
+}
+
+; CHECK-LABEL: @sw(
+; CHECK:       [[C:%.*]] = icmp eq i32 %x, %x.copy
+; CHECK-NEXT:  br i1 [[C]], label %fi.ok, label %fi.trap
+; CHECK:       switch i32 %x
+define void @sw(i32 %x) {
+  switch i32 %x, label %d [ i32 1, label %a ]
+a:
+  ret void
+d:
+  ret void
+}
+
+; Assume-like intrinsics aren't checked, and the copies of %c and %x, which
+; nothing reads then, are removed (asm sideeffect isn't dead code to the
+; backend).
+; REMARK:      hardening lifetime: dataflow
+; REMARK-NEXT: data flow duplicated: 0 shadows, 0 checks
+; CHECK-LABEL: @lifetime(
+; CHECK-NOT:   .copy
+; CHECK:       call void @llvm.lifetime.start.p0(ptr %x)
+; CHECK-NEXT:  call void @llvm.assume(i1 %c)
+; CHECK-NEXT:  call void @llvm.lifetime.end.p0(ptr %x)
+; CHECK-NEXT:  ret void
+define void @lifetime(i1 %c) {
+  %x = alloca i32
+  call void @llvm.lifetime.start.p0(ptr %x)
+  call void @llvm.assume(i1 %c)
+  call void @llvm.lifetime.end.p0(ptr %x)
+  ret void
+}
+
+; With A and B too: B checks the compare's value use but not its shadow, and A
+; re-checks the program's branch but not C's checks. Last in the file, so the
+; ALL3-NOT runs to its end.
+; ALL3-LABEL: @both(
+; ALL3:        %c.inv =
+; ALL3-NOT:    .shadow.inv
+; ALL3:        fi.true:
+; ALL3-NOT:    fi.true{{[0-9]+}}:
+define i1 @both(i32 %a, i32 %b) {
+entry:
+  %c = icmp eq i32 %a, %b
+  br i1 %c, label %t, label %f
+t:
+  ret i1 %c
+f:
+  ret i1 false
 }

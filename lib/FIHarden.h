@@ -55,6 +55,9 @@ public:
   /// Expected and traps otherwise. Cond and the opaque copies it compares must
   /// be in Before's block (see Check.cpp).
   void trapUnless(llvm::Value *Cond, bool Expected, llvm::Instruction *Before);
+
+  /// The trap block, null before the first check.
+  llvm::BasicBlock *trapBlock() const { return Trap; }
 };
 
 /// Countermeasure A: re-checks both edges of every conditional branch in F.

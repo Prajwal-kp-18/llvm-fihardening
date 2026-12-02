@@ -24,6 +24,8 @@
 // negation into it and recomputes the original predicate, and a fault that
 // zeroes both results would pass.
 //
+// C's shadow compares are left alone: C checks them against the originals.
+//
 // ponytail: the check protects computing the boolean and the register it's
 // checked in, not moving it after the check (into another register or to
 // memory). Data-flow duplication (C) covers that.
@@ -47,7 +49,7 @@ bool fiharden::hardenCompares(Function &F, Checker &C,
                               OptimizationRemarkEmitter &ORE) {
   SmallVector<std::pair<CmpInst *, SmallVector<Use *>>> Compares;
   for (Instruction &I : instructions(F))
-    if (auto *Cmp = dyn_cast<CmpInst>(&I)) {
+    if (auto *Cmp = dyn_cast<CmpInst>(&I); Cmp && !isShadow(I)) {
       SmallVector<Use *> Uses;
       for (Use &U : Cmp->uses())
         if (!isa<CondBrInst>(U.getUser()))

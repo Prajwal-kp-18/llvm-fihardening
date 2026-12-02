@@ -13,6 +13,9 @@
 // need its own compare and the default edge one per case. select conditions
 // are countermeasure B's.
 //
+// A branch to the trap is a check (C's, which run first), not a decision, and
+// is left alone.
+//
 // llc tail-merges identical check blocks: an unrolled loop's false edges can
 // share one. Each branch still reaches a re-check of the registers it
 // compared, but counting check blocks in the binary undercounts.
@@ -61,7 +64,9 @@ bool fiharden::hardenBranches(Function &F, Checker &C,
       // A constant condition has nothing to check; a branch with one target
       // nothing to protect.
       if (!isa<Constant>(Br->getCondition()) &&
-          Br->getSuccessor(0) != Br->getSuccessor(1))
+          Br->getSuccessor(0) != Br->getSuccessor(1) &&
+          Br->getSuccessor(0) != C.trapBlock() &&
+          Br->getSuccessor(1) != C.trapBlock())
         Branches.push_back(Br);
     } else if (isa<SwitchInst>(T)) {
       ORE.emit([&] {
