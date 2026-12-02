@@ -21,7 +21,7 @@ couldn't be trusted to load.
 | Random programs: 200 from `gen.py`, 106 from Csmith | Hardening changes no fault-free run | 1,224 runs identical at x86-64 `-O0` and `-O2`, AArch64 and Thumb-2 `-O2`; 0 differ, 0 trap |
 | compiler-rt's builtins and their unit tests | The same, on real arithmetic code | 855 unit-test runs identical at x86-64 `-O0` and `-O2`, AArch64 and Thumb-2 `-O2`; 0 differ |
 | LLVM's Transforms tests, hardened with `all` | No crash and valid IR, whatever the input | 12,657 files in three pipelines: 0 plugin failures; 3 LLVM bugs, all with `-O2` run after hardening |
-| LLVM's AArch64, ARM and Thumb2 CodeGen tests, hardened | The backend lowers whatever hardening produces | 4,961 files: 3,915 lowered, 0 plugin failures; 2 need the `-mattr=+neon` their RUN line passes |
+| LLVM's AArch64, ARM and Thumb2 CodeGen tests, hardened (before C) | The backend lowers whatever hardening produces | 4,961 files: 3,915 lowered, 0 plugin failures; 2 need the `-mattr=+neon` their RUN line passes |
 | Fault injection on a PIN check, AArch64 and Thumb-2 | Whether one skipped or inverted instruction in a hardened function gets a wrong PIN accepted | `-O2`: 0 of 476 faults (unhardened: 6 of 75). `-O0`: 2 to 6 per function, all data flow |
 
 ## Bugs this found
@@ -47,6 +47,51 @@ Verifying features 1 to 9 found five bugs, fixed in 267c794, each now pinned by 
 The same pass corrected the README, which said this project copies the operands before the
 branch and gives each check its own trap block, as GCC does. It copies them on the edges and uses
 one trap block per function.
+
+## Countermeasure C
+
+C was checked on 63bb347 (the difftests on 0899ed2), with the same tools. A and B's numbers above are from
+before C and weren't re-run, except as noted.
+
+| Check | Result |
+|---|---|
+| `gen.py` seeds 1-100, native `-O0` and `-O2`, AArch64 and Thumb-2 `-O2` (`fi-harden<all>`, so A+B+C) | 400 runs identical, 0 failed, 0 rejected |
+| Csmith seeds 1-100, native `-O0` and `-O2` | 178 runs identical, 0 failed, 11 rejected (UB or timeout) |
+| LLVM's Transforms tests, hardened with `all` (without assertions, `-verify-each`) | 12,821 files: `fi-harden<all;trap=call>` 12,632 OK, 189 skipped, 0 failed; `default<O2>,fi-harden<all>` 12,600 OK, 221 skipped, 0 failed |
+| LLVM's AArch64 CodeGen tests, hardened with `all` (A+B+C), lowered with `llc -O2` | 3,088 files: 2,226 lowered, 860 skipped (they fail without the plugin too), 0 plugin failures; 2 need a target feature (below) |
+
+**A find of the differential test.** The first run on 41dc692 (C made default) had 11 fault-free
+traps: 9 at Thumb-2 `-O2`, 2 at AArch64 `-O2`. In each, dead-argument elimination had passed
+`poison` for an argument the callee never reads. C shared a `freeze` of it between the two chains,
+and the backend lowers `freeze poison` to a copy of an `IMPLICIT_DEF`, so the check's two sides read
+different registers. Fixed in 0899ed2: `undef` and `poison` operands become zero (DESIGN.md).
+(`dataflow.ll`, `@undef_op`, `@undef_phi`, `@poison_arg`)
+
+**A find of the sweep.** The first sweep with C, on 0899ed2, made invalid IR in 39 files of
+`fi-harden<all;trap=call>` (12,593 OK, 189 skipped, 39 failed). 32: "calls to
+experimental_deoptimize must be followed by a return", because C put a copy or a check between the
+call and its `ret`. 7: "gc.statepoint number of transition arguments must be constant integer",
+because C copied an invoked statepoint's constant operands. Fixed in 7684329: a deoptimize call gets
+no shadow, and calls and invokes of intrinsics keep their constant operands. 63bb347 also leaves
+functions with a `gc` attribute alone. The numbers above are after the fix.
+
+The two AArch64 files that need a feature fail only with C on (A+B alone lowers both), the same
+class as the NEON note under the CodeGen table:
+`ptrauth-bti-call.ll`, where C's check after the call moves a `ptrauth` tail call out of tail
+position and a non-tail authenticated call needs `+pauth`, and `stack-tagging-musttail.ll`, where
+in a `sanitize_memtag` function C's copy of a stack address means that slot gets tagged, which
+needs `+mte`. With the features their RUN lines pass (`-mattr=+bti -mattr=+pauth`, and
+`-mattr=+mte`), both hardened files lower. The ARM and Thumb2 CodeGen sweeps weren't re-run for
+C: the 4,961-file row in the summary and the CodeGen table below are from before C.
+
+The sweep covers `fi-harden<all;trap=call>` and `default<O2>,fi-harden<all>` over
+`llvm/test/Transforms`, and the AArch64 CodeGen tests lowered with `llc`. The third pipeline,
+`fi-harden<all>,default<O2>`, wasn't re-run for C: its numbers above are from before C.
+
+```sh
+eval/difftest.py build/FIHarden.so 1 100 native-O0 native-O2 a64-O2 t2-O2
+eval/difftest.py --csmith build/FIHarden.so 1 100 native-O0 native-O2
+```
 
 ## Random programs
 
@@ -214,5 +259,5 @@ eval/inject.py a64 pin verify_pin -- qemu-aarch64-static -L /usr/aarch64-linux-g
   [RESULTS.md](RESULTS.md).
 - **IPO clones** (function specialisation, hot/cold splitting) would be unannotated and
   unhardened; none appeared in the test programs at `-O2` or `-O3`.
-- **`undef` operands.** A compare with an `undef` operand keeps it as an immediate on both sides,
-  and the backend may pick different values for each (UB input anyway).
+- **`poison` at run time.** `undef` and `poison` operands in the IR become zero in C, but a value
+  that is `poison` only at run time and reaches a stored sync point isn't handled (DESIGN.md).

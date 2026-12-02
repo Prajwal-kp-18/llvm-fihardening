@@ -12,7 +12,7 @@ kernel object's code bytes and the instructions executed in benchmark()
 (eval/fisim.py, no faults), and their growth over the same compiler's plain
 -O2 build. Every run must pass the kernel's own check.
 
-Builds: clang -O2, plain and with fi-harden<all> A, B and A+B; and
+Builds: clang -O2, plain and with fi-harden<all> A, B, A+B, C and A+B+C; and
 arm-none-eabi-gcc -O2, plain and with -fharden-compares
 -fharden-conditional-branches (if it's on PATH). clang (LLVM 23, the
 plugin's) comes from PATH.
@@ -95,7 +95,8 @@ def main():
     harden = lambda c: [f"-fpass-plugin={plugin}", "-mllvm", f"-fi-harden=all,{c}"]
     builds = [("clang", CLANG, [])]
     builds += [(f"clang + fi-harden {l}", CLANG, harden(c))
-               for c, l in (("branches", "A"), ("compares", "B"), ("branches,compares", "A+B"))]
+               for c, l in (("branches", "A"), ("compares", "B"), ("branches,compares", "A+B"),
+                            ("dataflow", "C"), ("branches,compares,dataflow", "A+B+C"))]
     if shutil.which(GCC[0]):
         builds += [("gcc", GCC, []),
                    ("gcc -fharden-*", GCC, ["-fharden-compares", "-fharden-conditional-branches"])]

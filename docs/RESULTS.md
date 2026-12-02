@@ -28,7 +28,7 @@ countermeasures.
   decremented, FISSC's second oracle), *detected* (a check trapped, or FISSC's own countermeasure
   fired), and otherwise a crash, a timeout or no effect.
 
-The simulator is checked twice: on all 16 builds below, stopping the golden run at any instruction
+The simulator is checked twice: on the first 16 builds below (not repeated for the four C builds), stopping the golden run at any instruction
 and resuming it reproduces it exactly, and an independent simulator, ARMORY, agrees on the skip
 counts (below). `test/binary/fisim.c` runs it on a small PIN check in every `check-fi` (when Python
 has Unicorn and Capstone).
@@ -52,6 +52,8 @@ takes one fault per digit. An attacker who knows three digits enters 1230 and ne
 | v0, clang + fi-harden A | 170 | 55 | **0** | 3 | 6 | 55 | **3** | 13 | 355 | 980 |
 | v0, clang + fi-harden B | 118 | 35 | **2** | 8 | 0 | 35 | **4** | 50 | 0 | 640 |
 | v0, clang + fi-harden A+B | 170 | 55 | **0** | 3 | 6 | 55 | **3** | 13 | 355 | 980 |
+| v0, clang + fi-harden C | 400 | 117 | **2** | 2 | 67 | 117 | **1** | 3 | 1660 | 2840 |
+| v0, clang + fi-harden A+B+C | 676 | 212 | **0** | 0 | 113 | 212 | **0** | 0 | 2623 | 5140 |
 | v0, gcc | 84 | 38 | **4** | 9 | 0 | 38 | **29** | 77 | 0 | 840 |
 | v0, gcc -fharden-* | 136 | 68 | **0** | 5 | 11 | 68 | **24** | 80 | 363 | 1384 |
 | v1 HB, clang | 118 | 35 | **2** | 8 | 0 | 35 | **3** | 50 | 0 | 640 |
@@ -70,6 +72,8 @@ takes one fault per digit. An attacker who knows three digits enters 1230 and ne
 | v0, clang + fi-harden A | 170 | 30 | **1** | 5 | 3 | 30 | **27** | 37 | 13 | 572 |
 | v0, clang + fi-harden B | 118 | 23 | **1** | 7 | 0 | 23 | **27** | 73 | 0 | 436 |
 | v0, clang + fi-harden A+B | 170 | 30 | **1** | 5 | 3 | 30 | **27** | 37 | 13 | 572 |
+| v0, clang + fi-harden C | 400 | 75 | **0** | 0 | 31 | 75 | **0** | 2 | 651 | 1808 |
+| v0, clang + fi-harden A+B+C | 676 | 107 | **0** | 0 | 45 | 107 | **0** | 0 | 852 | 2536 |
 | v0, gcc | 84 | 20 | **1** | 6 | 0 | 20 | **16** | 64 | 0 | 432 |
 | v0, gcc -fharden-* | 136 | 29 | **0** | 5 | 4 | 29 | **15** | 71 | 15 | 664 |
 | v1 HB, clang | 118 | 23 | **1** | 7 | 0 | 23 | **26** | 73 | 0 | 436 |
@@ -90,12 +94,12 @@ What the tables show:
    have no effect.
 2. **B changes nothing here.** Every compare in VerifyPIN feeds a branch, which is A's job; B
    checks compares used as values, and none is left at -O2.
-3. **What's left is data flow**, which A and B don't claim to cover (DESIGN.md, "What it doesn't
+3. **What's left after A+B is data flow**, which A and B don't claim to cover (DESIGN.md, "What it doesn't
    protect"). With every digit wrong, the one accepted skip in A+B is the `movw` that builds the
    card PIN's address: a stale register makes both loads read the user PIN. The accepted flips are a
    corrupted pointer (into zeroed RAM, which matches the user PIN 0000), a PIN digit corrupted
    right after its load and before it's copied, and the initial `g_authenticated = 0`.
-   Data-flow duplication (countermeasure C, not built yet) is aimed at these.
+   Countermeasure C is aimed at these (item 7).
 4. **What A detects.** With one wrong digit, 355 of A+B's 980 flips trap. 144 flip one of the
    upper 24 bits of a PIN digit just loaded with `ldrb`: the original `cmp` reads the whole
    register and takes the wrong edge, the re-check compares the zero-extended byte and disagrees.
@@ -110,12 +114,37 @@ What the tables show:
 6. **Mark the decision, not its helpers.** Marking `byteArrayCompare` as well keeps it out of line
    (marked functions are `noinline`), and its return value then crosses a call unchecked: A+B with
    both marked accepts 3 skips with FISSC's PIN, against 1 with only `verifyPIN` marked.
+7. **C closes what A+B left.** Register flips that get the PIN accepted: with one wrong digit 3
+   for A+B, 1 for C alone and 0 for A+B+C; with every digit wrong 27, 0 and 0. The counter is kept
+   in 13 (PIN 1230) and 37 (0000) of A+B's flips, and in 0 of A+B+C's. `fisim.py -v` shows what the 3
+   accepted flips of A+B (PIN 1230) were: the `movs r0, #0` that builds the initial
+   `g_authenticated = 0` (bit 0 flipped, so 1 is stored), and the two byte loads of the last PIN
+   digit (`ldrb r0, [r3, #3]` and `ldrb r2, [r2, #3]`, bit 2 flipped; the digit 0 becomes 4, the
+   card's digit). In A+B+C those instructions are different, so by what is corrupted: a flip in the
+   value stored to `g_authenticated` (the 8 flips that change the stored byte) traps at the read-back, a load through
+   the shadow address followed by `cmp r0, #0; bne` to the trap; a flip of bit 2 in the last digit,
+   in either original load or in either shadow re-load, traps at the `cmp` of the original compare
+   result against the one recomputed from the re-loaded digits. With PIN 0000 A+B's 27 are 1 flip
+   of that initial `g_authenticated = 0` and 26 in the card-PIN pointer (13 in `movw r2, #7`, 13 in
+   `movt r2, #0x2000`, each in bits 3 to 15). In A+B+C the same corruption in the pointer's `movw`
+   (15 flips) all trap and in its `movt` 16 trap and 15 crash; the flips in the initial value all
+   trap. The shadow loads through its own pointers, loaded from constant globals, so the two
+   chains read different bytes. A skipped `g_ptc--` isn't one of the traced faults.
+   C alone still lets 2 single skips through with one wrong digit, since it doesn't check branches (A's job);
+   A+B+C lets none through, with either PIN. The cost is code: `verifyPIN` and what it calls grow
+   from 118 to 676 bytes, and a fault-free run from 35 to 212 instructions (23 to 107 with every
+   digit wrong), which is also why the total fault counts grow.
 
 FISSC's own results come from Lazart, which injects test inversions into LLVM IR and finds 2
 single-fault attacks on v0. At the binary level after -O2, with FISSC's PIN, the only single-skip
 attack on clang's v0 is the address fault above: clang merged `byteArrayCompare`'s result test into
 the compare loop, so there's no single test left to invert. The fault models differ, so this
 isn't a like-for-like comparison, but it is one more reason to measure the final binary.
+
+The GCC rows come from the first campaign: `arm-none-eabi-gcc` wasn't installed for the C runs,
+so they weren't re-run (nothing on the GCC side changed). The C rows are a new campaign with the
+plugin at 0899ed2. Re-built on 63bb347: identical (the C and A+B+C VerifyPIN ELFs for both PINs
+are byte-for-byte the same, and `overhead.py`'s output is the same).
 
 ```sh
 eval/fissc.py build/FIHarden.so    # downloads FISSC 2.2; clang 23 and arm-none-eabi-gcc on PATH
@@ -138,6 +167,8 @@ wrong PIN was accepted:
 | v0, clang + fi-harden A+B | 1230 | 55 | 0 | 0 |
 | v0, gcc | 1230 | 38 | 4 | 4 |
 | v0, gcc -fharden-* | 1230 | 68 | 0 | 0 |
+| v0, clang + fi-harden C | 1230 | 117 | 2 | 2 |
+| v0, clang + fi-harden A+B+C | 1230 | 212 | 0 | 0 |
 | v1 HB, clang | 1230 | 35 | 2 | 2 |
 | v2 HB+FTL, clang | 1230 | 22 | 2 | 2 |
 | v3 HB+FTL+INL, clang | 1230 | 22 | 2 | 2 |
@@ -147,9 +178,11 @@ wrong PIN was accepted:
 | v7 HB+FTL+INL+DPTC+DT+SC, clang | 1230 | 28 | 1 | 1 |
 | v0, clang | 0000 | 23 | 1 | 1 |
 | v0, clang + fi-harden A+B | 0000 | 30 | 1 | 1 |
+| v0, clang + fi-harden C | 0000 | 75 | 0 | 0 |
+| v0, clang + fi-harden A+B+C | 0000 | 107 | 0 | 0 |
 | v0, gcc -fharden-* | 0000 | 29 | 0 | 0 |
 
-They agree on all 16 builds. Register flips aren't cross-checked: ARMORY flips a register an
+They agree on all 20 builds. Register flips aren't cross-checked: ARMORY flips a register an
 instruction reads, before it runs, and `fisim.py` one it wrote, after it ran, so the counts aren't
 comparable.
 
@@ -172,24 +205,32 @@ against the same compiler's plain build; every hardened kernel passes its own ch
 | crc32 | clang + fi-harden A | 210 | 3832158 | +48% | +22% |
 | crc32 | clang + fi-harden B | 166 | 3135496 | +17% | +0% |
 | crc32 | clang + fi-harden A+B | 234 | 3832158 | +65% | +22% |
+| crc32 | clang + fi-harden C | 430 | 5575539 | +203% | +78% |
+| crc32 | clang + fi-harden A+B+C | 638 | 7319072 | +349% | +133% |
 | crc32 | gcc | 144 | 3135324 | +0% | +0% |
 | crc32 | gcc -fharden-* | 208 | 3483997 | +44% | +11% |
 | matmult-int | clang | 1528 | 1960778 | +0% | +0% |
 | matmult-int | clang + fi-harden A | 1876 | 2035526 | +23% | +4% |
 | matmult-int | clang + fi-harden B | 1576 | 1960778 | +3% | +0% |
 | matmult-int | clang + fi-harden A+B | 1924 | 2035526 | +26% | +4% |
+| matmult-int | clang + fi-harden C | 4162 | 5525382 | +172% | +182% |
+| matmult-int | clang + fi-harden A+B+C | 4568 | 6050113 | +199% | +209% |
 | matmult-int | gcc | 464 | 3125944 | +0% | +0% |
 | matmult-int | gcc -fharden-* | 636 | 4282708 | +37% | +37% |
 | nettle-aes | clang | 4232 | 2570285 | +0% | +0% |
 | nettle-aes | clang + fi-harden A | 4864 | 2648050 | +15% | +3% |
 | nettle-aes | clang + fi-harden B | 5032 | 2642825 | +19% | +3% |
 | nettle-aes | clang + fi-harden A+B | 5624 | 2679250 | +33% | +4% |
+| nettle-aes | clang + fi-harden C | 12390 | 7321123 | +193% | +185% |
+| nettle-aes | clang + fi-harden A+B+C | 15630 | 8480526 | +269% | +230% |
 | nettle-aes | gcc | 2256 | 2957079 | +0% | +0% |
 | nettle-aes | gcc -fharden-* | 2776 | 3198258 | +23% | +8% |
 | nettle-sha256 | clang | 3970 | 2569776 | +0% | +0% |
 | nettle-sha256 | clang + fi-harden A | 4234 | 2578327 | +7% | +0% |
 | nettle-sha256 | clang + fi-harden B | 4302 | 2569776 | +8% | +0% |
 | nettle-sha256 | clang + fi-harden A+B | 4570 | 2578802 | +15% | +0% |
+| nettle-sha256 | clang + fi-harden C | 11504 | 6128020 | +190% | +138% |
+| nettle-sha256 | clang + fi-harden A+B+C | 12796 | 6373604 | +222% | +148% |
 | nettle-sha256 | gcc | 3384 | 2496141 | +0% | +0% |
 | nettle-sha256 | gcc -fharden-* | 3588 | 2602068 | +6% | +4% |
 
@@ -199,6 +240,13 @@ costs where a compare's result is used as a value. On the other three kernels A+
 more instructions and 15 to 33% more code. Against GCC's flags on their own baseline, A+B costs
 more code on three kernels of four and fewer instructions on three of four (matmult-int: 4%
 against 37%).
+
+C costs far more: it duplicates every instruction in a hardened function and re-loads every load,
+and A+B+C adds A's and B's checks on top. **A+B+C is +133% to +230% instructions and +199% to
++349% code** (C alone: +78% to +185% instructions, +172% to +203% code). crc32, with the shortest
+loop body, has the lowest instruction overhead and the highest code overhead, since its baseline
+is 142 bytes. These rows harden every function (`all`); a marked decision function, as in the
+VerifyPIN rows, is small enough for it. The GCC rows come from the first campaign, as above.
 
 ```sh
 eval/overhead.py build/FIHarden.so    # downloads Embench-IoT 1.0

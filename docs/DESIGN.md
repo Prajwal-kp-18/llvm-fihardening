@@ -10,7 +10,7 @@ it doesn't protect. The tests that pin a claim are named in parentheses;
 clang -O2 -fpass-plugin=FIHarden.so
   PipelineStart   KeepOutOfLine: marked functions get noinline
   ...             the whole IR pipeline: inliner, GVN, SimplifyCFG, ...
-  OptimizerLast   fi-harden: select functions; per function A (branches), then B (compares)
+  OptimizerLast   fi-harden: select functions; per function C (dataflow), then A (branches), then B (compares)
   ...             globaldce, constmerge, cg-profile, rel-lookup-table-converter,
                   lower-comment-string, annotation-remarks
   backend         CodeGenPrepare, SelectionDAG, MachineCSE, branch folding, if-conversion
@@ -21,6 +21,7 @@ clang -O2 -fpass-plugin=FIHarden.so
 | `lib/Selection.cpp` | Which functions to harden, and which instructions to leave alone |
 | `lib/OpaqueCopy.cpp` | The opaque copy, the barrier everything else relies on |
 | `lib/Check.cpp` | The check (compare, branch) and the function's trap block |
+| `lib/DataflowDup.cpp` | Countermeasure C: a shadow for every value, checked where values leave the registers |
 | `lib/BranchHardening.cpp` | Countermeasure A: re-check both edges of a conditional branch |
 | `lib/CompareHardening.cpp` | Countermeasure B: check a compare's value against its inverse |
 | `lib/FIHarden.cpp` | Options, the passes, and where they're registered in the pipeline |
@@ -49,7 +50,7 @@ the instructions that came from it, so its decision would run unhardened there. 
 `always_inline` function is an error, since it asks for the opposite. With `all` inlining is left
 alone, because every caller is hardened too. (`inline.c`)
 
-The countermeasures are listed by name (`branches`, `compares`); naming none means all of them.
+The countermeasures are listed by name (`branches`, `compares`, `dataflow`); naming none means all of them.
 The allowlist is a pass parameter, not a `cl::opt`, because opt in LLVM 24 parses its options
 before it loads plugins. Under clang the same parameters go through `-mllvm -fi-harden=a,b`.
 (`params.ll`, `clang.c`)
@@ -61,9 +62,10 @@ A countermeasure never duplicates or re-evaluates, in order: EH pads, `invoke`, 
 over 64 bits), anything with side effects, and anything that reads or writes memory. Hardening must
 not change what a fault-free run does, and the old pass broke programs exactly here: an atomic
 increment ran twice, `va_arg` advanced twice, a volatile MMIO register was read twice, and a check
-landed before a `landingpad`. The first seven are absolute; an exception for, say, ordinary loads
-would go between them and the last two. A check on a loaded value copies the value; it never loads
-it again.
+landed before a `landingpad`. The first seven are absolute; the one exception, for
+ordinary loads, goes between them and the last two. A countermeasure never executes a load again,
+except countermeasure C (below): a simple (non-volatile, non-atomic) load may be executed again,
+and a simple store's location read back. A and B copy a loaded value; they never load it again.
 (`test/defects/`)
 
 Every skip emits a missed remark with its reason, so nothing is left out silently.
@@ -181,7 +183,78 @@ It's GCC's `-fharden-compares`. (`compares.ll`, `compares.c`)
 B protects computing the boolean and the register it's checked in. It doesn't protect moving the
 value after the check, into another register or to memory: at `-O0` the result is stored to a
 local and loaded back, and skipping that store or load still changes the outcome. That's data-flow
-duplication's job, which isn't built yet.
+duplication's job: C.
+
+## Countermeasure C: data flow
+
+A and B recompute from the same operands, so a fault that corrupts an operand before the check
+reaches the original and the re-check alike. C gives every value a second, independently computed
+*shadow* and traps unless the two are equal where a value leaves the function's registers.
+`FIHardenPass` runs C first, then A, then B; each hardens only the program's own instructions,
+never another's shadows or checks. (`dataflow.ll`, `dataflow.c`)
+
+Shadows, walking reachable blocks in reverse post-order (phis are created empty and filled at the
+end, for loops):
+
+| Value | Its shadow |
+|---|---|
+| Argument | Opaque copy, at entry |
+| Simple load | The same load through the shadow address, right after the original |
+| Instruction the skip rules accept (arithmetic, casts, compares, GEP, select, pure intrinsics, `extractvalue`/`insertvalue`) | A clone over the shadow operands |
+| `phi` | A shadow `phi` of the incoming shadows |
+| Call result, volatile or atomic load, `freeze`, `alloca`, anything else | Opaque copy of the result |
+| FP instruction with `contract`, `reassoc` or `afn` | Opaque copy: the backend may fuse one chain and not the other |
+| Constant operand | The constant itself; as a `phi` incoming, `copy(C xor K) xor K` |
+| Address of a global | A load from a private constant global holding the address |
+| `undef` or `poison` operand | Zero, in the original too |
+
+An instruction whose operands are all their own shadows isn't cloned. Sync points, each checked
+with `trapUnless(original == shadow)`:
+
+| Where | Check |
+|---|---|
+| Simple store | Address before; after, a load through the shadow address equals the shadow value |
+| Volatile or atomic store, `atomicrmw`, `cmpxchg` | Address and value before, no read-back |
+| `musttail` call, `llvm.experimental.deoptimize` call | Each argument before; no result copy, since the `ret` must follow directly |
+| Call (inline asm and memory intrinsics too) | Each argument before |
+| `br`, `switch`, `indirectbr` | Condition or address |
+| `ret` | The returned value |
+
+Floating point compares as bits, so a NaN doesn't trap. A constant used at a sync point goes
+through an opaque copy that the check and the use both read. A value with no shadow or a type C
+can't compare (vector, aggregate, over 64 bits) gets a missed remark.
+
+**Why the roots matter.** The backend merges identical work, so a shadow chain needs a root it
+can't see as equal to the original: a re-load through another address, an opaque copy, or a
+constant built differently. Checked with `llc -O2` on Thumb-2 and AArch64:
+
+- A clone with the same operands is merged by DAG CSE and its check folds away.
+- A re-load through an opaque address and a read-back after a store both stay (no forwarding).
+- `@g + K`, opaque copy, `- K` doesn't build the address again: the backend materialises `@g` once
+  and adds K. Loading the address from a private constant global does (`movw/movt` next to the
+  original's `movw/movt`).
+- `copy(1 xor 90) xor 90` builds `movs r1, #91` next to the original's `movs r0, #1`.
+
+Decisions:
+
+- **Re-load and read back stores** (nZDC), not copy-after-load (SWIFT). A copy reads the flipped
+  register, so it misses a flipped load result; the read-back also catches a skipped store, the one
+  skip C can't otherwise see. Memory itself isn't duplicated.
+- **`undef` and `poison` become zero**, not a shared `freeze`. The backend lowers `freeze poison` to
+  a copy of an `IMPLICIT_DEF`, so each reader can see a different register, and the check compared
+  two of them. The differential test found this fault-free (dead-argument elimination passes
+  `poison` for arguments the callee never reads); see VERIFICATION.md.
+- **Intrinsic calls and invokes keep their constant operands** (`gc.statepoint` and patchpoint need
+  them constant).
+- **Functions with a `gc` attribute are skipped whole**, like naked ones: a moving collector
+  wouldn't relocate C's pointer copies. Clang's C code never has one.
+- **C doesn't check control flow**; A does. C alone isn't meant to stop a skipped branch.
+- **Shadows aren't passed across calls.** Each hardened function starts from copies.
+- **Default.** Naming no countermeasure applies A, B and C.
+- **The audit counts C's checks.** The backend can merge two adjacent checks into one branch
+  (`it eq; cmpeq; bne` on Thumb-2, `ccmp; b.ne` on AArch64), so each predicated compare right before
+  a check counts one more. A single fault still can't pass: skipping the second compare leaves the
+  first's flags. (`audit.c`)
 
 ## Running last, and surviving the backend
 
@@ -260,18 +333,24 @@ own `__builtin_trap`, which can only make it count more.
 - **One fault per run.** Each check is built to catch one fault. Two can defeat it: one to change
   the decision and one to skip the check's branch or the trap instruction. Double faults will be
   measured, not claimed.
-- **Faults before the copies.** The re-check recomputes from the same operands. A fault that
-  corrupts them earlier (a faulted load of a PIN digit, a corrupted argument) gives both the
-  original and the re-check the same wrong input.
-- **Moving a checked value.** After B's check, the value can still be corrupted on its way to
-  another register or to memory; at `-O0` that's the store to and load from a local.
+- **Faults before the copies (A and B alone).** The re-check recomputes from the same operands. A
+  fault that corrupts them earlier (a faulted load of a PIN digit, a corrupted argument) gives both
+  the original and the re-check the same wrong input. C's shadows cover this, except in its windows.
+- **Deoptimize.** A call to `llvm.experimental.deoptimize` gets no shadow, like `musttail`: its
+  arguments are checked, its result isn't checked at the `ret`.
+- **C's windows.** Five remain:
+  - arguments before the entry copy, and call results before their copy;
+  - a constant materialised once and used by both chains (a large immediate, outside phis);
+  - faults in memory itself, which the threat model doesn't include;
+  - two faults: one in the data and one to skip the check;
+  - a value that is `poison` in a valid program and reaches a sync point (a stored `poison`):
+    comparing it is UB in IR. Operands that are `undef` or `poison` in the source become zero, but
+    one that turns up at run time isn't handled; the differential tests are the guard.
 - **Code that isn't marked.** Only marked functions are hardened. If an unmarked caller does
   `if (verify_pin(p)) grant();`, its branch is unprotected: mark the function that makes the
   decision.
-- **What's skipped.** `switch`, compares on vectors or values over 64 bits, and branch conditions
-  that aren't compares (checked through a copy of the `i1` only). A compare with an `undef` operand
-  keeps it as an immediate on both sides, and the backend may pick different values (UB input
-  anyway). Vectors happen in ordinary code: at `-O2` on AArch64 and x86-64 the
+- **What's skipped.** `switch` (for A and B), compares on vectors or values over 64 bits, and
+  branch conditions that aren't compares (checked through a copy of the `i1` only). Vectors happen in ordinary code: at `-O2` on AArch64 and x86-64 the
   byte loop of `verify_pin` in [`test/binary/audit.c`](../test/binary/audit.c) is vectorised into
   one `<4 x i8>` compare of all four digits, which isn't re-checked; only its reduced result is.
   Thumb-2 has no vector unit, so the Cortex-M results don't hit this.

@@ -11,7 +11,7 @@ last digit. A run is bad if the PIN is accepted, or if the try counter isn't
 decremented (FISSC's two oracles).
 
 Rows: v0 (no countermeasures) with clang -O2, plain and with fi-harden's
-countermeasures on verifyPIN; v0 with arm-none-eabi-gcc -O2, plain and with
+countermeasures A, B, A+B, C and A+B+C on verifyPIN; v0 with arm-none-eabi-gcc -O2, plain and with
 -fharden-compares -fharden-conditional-branches (if it's on PATH); and
 FISSC's hand-hardened v1-v7 with clang -O2. clang (LLVM 23, the plugin's)
 comes from PATH.
@@ -86,7 +86,8 @@ def main():
     allow.write_text("verifyPIN\n")
     harden = lambda c: [f"-fpass-plugin={plugin}", "-mllvm", f"-fi-harden={c},allowlist={allow}"]
     builds = [("v0, clang", CLANG, versions[0], [])]
-    for c, label in (("branches", "A"), ("compares", "B"), ("branches,compares", "A+B")):
+    for c, label in (("branches", "A"), ("compares", "B"), ("branches,compares", "A+B"),
+                  ("dataflow", "C"), ("branches,compares,dataflow", "A+B+C")):
         builds.append((f"v0, clang + fi-harden {label}", CLANG, versions[0], harden(c)))
     if shutil.which(GCC[0]):
         builds.append(("v0, gcc", GCC, versions[0], []))

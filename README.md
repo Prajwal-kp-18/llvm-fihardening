@@ -3,7 +3,7 @@
 Out-of-tree LLVM pass plugin that hardens security decisions in C code against fault-injection
 attacks, by re-checking conditional branches and comparisons from opaque copies of their operands.
 
-**Status: being rebuilt.** Countermeasures A (`branches`) and B (`compares`) work, an audit
+**Status: being rebuilt.** Countermeasures A (`branches`), B (`compares`) and C (`dataflow`) work, an audit
 checks that every check reaches the object file on AArch64 and Thumb-2, differential tests show
 hardening changes no fault-free run, and a fault simulator measures it on a Cortex-M3 against GCC's
 flags and FISSC's hand-hardened VerifyPIN. [`docs/DESIGN.md`](docs/DESIGN.md) explains how it works
@@ -52,7 +52,7 @@ Point (2) is checked on every build, by the assembly tests and the binary audit.
 first results in [`docs/RESULTS.md`](docs/RESULTS.md): on FISSC's VerifyPIN with one wrong digit,
 no single instruction skip gets the PIN accepted with A (2 do with clang alone), as with GCC's
 flags. The register bit flips that still get it accepted are data-flow faults, which A and B don't
-claim to cover.
+claim to cover; with C added (A+B+C), none does, with either PIN.
 
 ### Known critiques
 
@@ -105,7 +105,7 @@ __attribute__((annotate("fi_harden"))) int verify_pin(const char *pin) { ... }
 
 ```sh
 clang -O2 -fpass-plugin=build/FIHarden.so -Rpass=fi-harden -c in.c
-opt -load-pass-plugin=build/FIHarden.so -passes='fi-harden<branches;compares>' in.ll -S -o out.ll
+opt -load-pass-plugin=build/FIHarden.so -passes='fi-harden<branches;compares;dataflow>' in.ll -S -o out.ll
 ```
 
 `-Rpass=fi-harden` reports each hardened function, branch and compare.
@@ -116,7 +116,10 @@ recomputes the condition from opaque copies and traps unless it matches the edge
 (returned, stored, a `select` condition, an operand of `&&`) against its inverse, recomputed from
 opaque copies, and traps unless the result equals the inverse negated (GCC's `-fharden-compares`).
 The value's users then read a copy of the checked result, so the backend can't recompute it
-unchecked. A compare used only by branches is left to `branches`.
+unchecked. A compare used only by branches is left to `branches`. `dataflow` gives every value in
+a hardened function a second, independently computed shadow (a load is loaded again, a store read
+back) and traps unless original and shadow are equal at stores, calls, branches and returns, so a
+fault in an operand before a check shows up too.
 
 Under clang, marked and allowlisted functions are kept out of line (`noinline`): hardening runs
 after the inliner, and a copy inlined into an unmarked caller would go unhardened. A marked
@@ -126,7 +129,7 @@ after the compile step's hardening and would weaken the checks.
 
 | Parameter (`fi-harden<...>`, or `-mllvm -fi-harden=a,b` under clang) | Effect |
 |---|---|
-| `branches`, `compares` | Countermeasures to apply. Naming none applies all of them. |
+| `branches`, `compares`, `dataflow` | Countermeasures to apply. Naming none applies all three (A+B+C). |
 | `all` | Harden every defined function, not only the marked ones. |
 | `allowlist=<file>` | Also harden the functions named in `<file>`: one IR name per line, mangled for C++. |
 | `trap=call` | A failed check calls `void fi_trap(void)` before it traps, to log or reset; [`runtime/fi_trap.c`](runtime/fi_trap.c) is a reference. Skipping the call or returning from it still traps. |
@@ -164,7 +167,7 @@ eval/           binary audit, differential tests, fault injection, corpus runs,
                 fault simulator and its campaigns (eval/cm: bare-metal Cortex-M harness)
 docs/           design, verification and results
 test/           lit + FileCheck tests: plugin/ (options, selection, clang), primitives/ (opaque
-                copies, trap path), countermeasures/ (A, B), binary/ (audit, fault simulator,
+                copies, trap path), countermeasures/ (A, B, C), binary/ (audit, fault simulator,
                 differential tests), defects/ (old bugs)
 docker-repro/   reproducible build, also used by CI
 ```
@@ -176,11 +179,11 @@ the details):
 
 - **One fault per run.** Each check catches one fault; two can defeat it (change the decision, then
   skip the check). Double faults aren't measured yet.
-- **Windows that remain.** A fault before the operands are copied (a faulted load of a PIN digit)
-  feeds the same wrong value to the original and the re-check. A checked value can still be
-  corrupted on its way to another register or to memory: at `-O0`, skipping the store or load of
-  a local still gets a wrong PIN accepted. Data-flow duplication, not built yet, is the answer to
-  both.
+- **Windows that remain.** C leaves five: arguments before their entry copy and call results
+  before theirs, a constant materialised once and used by both chains, faults in memory itself, two
+  faults (data, then the check), and a `poison` that appears at run time and reaches a sync point.
+  A and B alone share their operands, so a faulted load of a PIN digit feeds both the same value.
+  [`docs/DESIGN.md`](docs/DESIGN.md#what-it-doesnt-protect) lists them.
 - **Only marked functions.** Unmarked callers, `switch`, compares on vectors or values over 64
   bits, and IPO clones of marked functions aren't hardened; `-flto` is refused. At `-O2` on AArch64
   and x86-64 a byte-by-byte PIN loop is vectorised, so only its reduced result is checked.
@@ -188,6 +191,7 @@ the details):
   (Cojocar et al., CARDIS 2017). Out of scope, and not measured.
 - **Physical faults** aren't measured; simulated ones on a Cortex-M3 are
   ([`docs/RESULTS.md`](docs/RESULTS.md)). With every function of an Embench kernel hardened, A+B
-  costs 15 to 65% more code and 0 to 22% more instructions.
+  costs 15 to 65% more code and 0 to 22% more instructions, and A+B+C 199 to 349% more code and 133
+  to 230% more instructions.
 
 License: [MIT](LICENSE)
