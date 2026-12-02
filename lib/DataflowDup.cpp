@@ -137,11 +137,17 @@ public:
       : F(F), C(C), ORE(ORE) {}
 
   bool run() {
-    // A naked function's body is asm, and its arguments can't be used.
-    if (F.hasFnAttribute(Attribute::Naked)) {
+    // A naked function's body is asm, and its arguments can't be used. A
+    // garbage collector doesn't know C's copies of pointers: after a moving
+    // collection a check would compare a relocated pointer with a stale copy.
+    StringRef Why = F.hasFnAttribute(Attribute::Naked) ? "naked function"
+                    : F.hasGC() ? "function with a garbage collector, which "
+                                  "wouldn't relocate C's copies of pointers"
+                                : "";
+    if (!Why.empty()) {
       ORE.emit([&] {
         return OptimizationRemarkMissed(DEBUG_TYPE, "NoShadow", &F)
-               << "@" << F.getName() << " has no shadows: naked function";
+               << "@" << F.getName() << " has no shadows: " << Why;
       });
       return false;
     }

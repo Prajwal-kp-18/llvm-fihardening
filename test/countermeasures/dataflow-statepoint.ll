@@ -1,6 +1,6 @@
-; Countermeasure C around calls whose shape the verifier constrains. Apart
-; from dataflow.ll because Thumb-2 can't lower a statepoint, and
-; llvm.experimental.deoptimize lowers to one.
+; Countermeasure C around calls whose shape the verifier constrains, and
+; garbage-collected functions. Apart from dataflow.ll because Thumb-2 can't
+; lower a statepoint, and llvm.experimental.deoptimize lowers to one.
 ; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;dataflow>,verify' -S %s | FileCheck %s
 ; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;dataflow>' \
 ; RUN:   -pass-remarks-missed=fi-harden -disable-output %s 2>&1 \
@@ -25,16 +25,12 @@ define i32 @deopt(i32 %a) {
   ret i32 %r
 }
 
-; An invoked intrinsic keeps its constants, as a called one does: a
-; statepoint's counts of transition and deopt arguments must stay constants
-; (they aren't immarg), and so does its target.
-; REMARK:      invoke operand 2 not checked: constant of an intrinsic or asm
-; REMARK-NEXT: invoke operand 5 not checked: constant of an intrinsic or asm
-; REMARK-NEXT: invoke operand 6 not checked: constant of an intrinsic or asm
-; (A relocate's clone would be itself, an invoke's result has no copy.)
-; REMARK:      ret operand 0 not checked: no shadow
+; C leaves a function with a garbage collector alone: the collector doesn't
+; know C's copies of pointers, so after a moving collection a check would
+; compare a relocated pointer with its stale copy. (A statepoint needs one.)
+; REMARK:      @sp_invoke has no shadows: function with a garbage collector, which wouldn't relocate C's copies of pointers
 ; CHECK-LABEL: @sp_invoke(
-; CHECK:       invoke token {{.*}} @llvm.experimental.gc.statepoint.p0(i64 0, i32 0, ptr elementtype(void ()) @func, i32 0, i32 0, i32 0, i32 0) [ "gc-live"(ptr addrspace(1) %p) ]
+; CHECK-NOT:   asm sideeffect
 define ptr addrspace(1) @sp_invoke(ptr addrspace(1) %p) gc "statepoint-example" personality ptr @__gxx_personality_v0 {
 entry:
   %tok = invoke token (i64, i32, ptr, i32, i32, ...) @llvm.experimental.gc.statepoint.p0(i64 0, i32 0, ptr elementtype(void ()) @func, i32 0, i32 0, i32 0, i32 0) [ "gc-live"(ptr addrspace(1) %p) ]
@@ -47,7 +43,8 @@ lp:
   ret ptr addrspace(1) null
 }
 
-; A patchpoint's target too.
+; An invoked intrinsic keeps its constants, as a called one does: here a
+; patchpoint's target.
 ; REMARK:      invoke operand 2 not checked: constant of an intrinsic or asm
 ; REMARK:      ret operand 0 not checked: no shadow
 ; CHECK-LABEL: @pp_invoke(
