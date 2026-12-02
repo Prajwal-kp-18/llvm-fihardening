@@ -16,9 +16,10 @@
 //
 // Shadows are built in reverse post-order, so a non-phi operand's shadow
 // exists before its user; shadow phis start empty and are filled at the end
-// (loops). Unreachable blocks are left alone. undef and poison operands are
-// frozen first, in the original too: each use of undef may differ, and both
-// chains must see the same value.
+// (loops). Unreachable blocks are left alone. undef and poison operands
+// become zero first, in the original too: each use of undef may differ, and
+// both chains must see the same value. (A freeze of undef doesn't do that
+// once lowered: see zeroUndef.)
 //
 // Checks go before each sync point, one per operand: a store's address, a
 // call's arguments, a branch's condition, a returned value; also a volatile
@@ -159,7 +160,7 @@ public:
     for (BasicBlock &BB : F)
       if (!Live.contains(&BB))
         Dead.insert(&BB);
-    freezeUndef(Blocks);
+    bool Zeroed = zeroUndef(Blocks);
 
     // Collected first: the walk adds instructions. Not a br X: it has nothing
     // to check, and a read-back's check before it erases it.
@@ -236,7 +237,7 @@ public:
              << "data flow duplicated: " << ore::NV("Shadows", Shadows)
              << " shadows, " << ore::NV("Checks", Checks) << " checks";
     });
-    return !Mine.empty();
+    return Zeroed || !Mine.empty();
   }
 
   // V's shadow, V itself if it has none. A global's address is loaded at B
@@ -345,36 +346,29 @@ private:
     return Dead.contains(BB) || BB->getTerminator()->isEHPad();
   }
 
-  // Replaces each scalar undef or poison operand with its own freeze, which
-  // both chains then share: before the user, or at the end of a phi's
-  // predecessor. Not in an EH pad (it must start its block), a freeze, or an
-  // assume-like intrinsic (a lifetime marker takes an alloca or poison).
-  void freezeUndef(ArrayRef<BasicBlock *> Blocks) {
+  // Replaces each scalar undef or poison operand with zero, which both chains
+  // then share; a freeze's too. Not with a freeze: the backend selects freeze
+  // as a plain copy, a copy of undef is undef again, and each reader of it
+  // (the check, the copy, the use) reads whatever its register holds, so the
+  // check traps with no fault. Not in an EH pad (its operands are the
+  // personality's) or an assume-like intrinsic (a lifetime marker takes an
+  // alloca or poison). Returns whether it replaced any.
+  bool zeroUndef(ArrayRef<BasicBlock *> Blocks) {
+    bool Changed = false;
     for (BasicBlock *BB : Blocks)
       for (Instruction &I : *BB) {
         auto *II = dyn_cast<IntrinsicInst>(&I);
-        if (I.isEHPad() || isa<FreezeInst>(I) ||
-            (II && II->isAssumeLikeIntrinsic()))
+        if (I.isEHPad() || (II && II->isAssumeLikeIntrinsic()))
           continue;
-        for (Use &U : I.operands()) {
-          Type *T = U->getType();
-          if (!isa<UndefValue>(U) ||
-              !(T->isIntOrPtrTy() || T->isFloatingPointTy()))
-            continue;
-          auto *PN = dyn_cast<PHINode>(&I);
-          BasicBlock *Pred = PN ? PN->getIncomingBlock(U) : nullptr;
-          if (Pred && leftAlone(Pred))
-            continue;
-          IRBuilder<> B(Pred ? Pred->getTerminator() : &I);
-          B.SetCurrentDebugLocation(I.getDebugLoc());
-          Value *Frozen = B.CreateFreeze(U);
-          // Every entry from Pred must be the same value.
-          if (PN)
-            PN->setIncomingValueForBlock(Pred, Frozen);
-          else
-            U.set(Frozen);
-        }
+        for (Use &U : I.operands())
+          if (Type *T = U->getType();
+              isa<UndefValue>(U) &&
+              (T->isIntOrPtrTy() || T->isFloatingPointTy())) {
+            U.set(Constant::getNullValue(T));
+            Changed = true;
+          }
       }
+    return Changed;
   }
 
   // I's shadow, right after I, with I's debug location; I if it has none.

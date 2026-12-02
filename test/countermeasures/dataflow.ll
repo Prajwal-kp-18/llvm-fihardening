@@ -15,6 +15,10 @@
 ; RUN:   | llc -O2 -mtriple=aarch64-linux-gnu -o /dev/null
 ; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;branches;compares;dataflow>' %s \
 ; RUN:   | llc -O2 -mtriple=thumbv7m-none-eabi -o /dev/null
+; No check reads an IMPLICIT_DEF (@poison_arg).
+; RUN: opt -load-pass-plugin=%fi_plugin -passes='fi-harden<all;dataflow>' %s \
+; RUN:   | llc -O2 -mtriple=thumbv7m-none-eabi -stop-after=finalize-isel -o - \
+; RUN:   | FileCheck %s --check-prefix=MIR
 
 ; A global's address is loaded from a private constant global, one per global.
 ; None for a thread-local global (its address isn't a link-time constant), an
@@ -280,28 +284,23 @@ j:
   ret i32 %p
 }
 
-; An undef operand becomes one freeze, in the original too, which both chains
-; share through its copy.
+; An undef or poison operand becomes zero, in the original too, which both
+; chains share.
 ; CHECK-LABEL: @undef_op(
-; CHECK:       [[F:%[0-9]+]] = freeze i32 undef
-; CHECK-NEXT:  [[FC:%[0-9]+]] = call i32 asm sideeffect "", "=r,0"(i32 [[F]])
-; CHECK-NEXT:  %s = add i32 %a, [[F]]
-; CHECK-NEXT:  %s.shadow = add i32 %a.copy, [[FC]]
+; CHECK:       %s = add i32 %a, 0
+; CHECK-NEXT:  %s.shadow = add i32 %a.copy, 0
 define i32 @undef_op(i32 %a) {
   %s = add i32 %a, undef
   ret i32 %s
 }
 
-; A phi's undef incoming is frozen at the end of the predecessor, before the
-; branch's check.
+; A phi's undef incoming too, whose shadow is then a constant's root (0 xor
+; 0x55 = 85).
 ; CHECK-LABEL: @undef_phi(
-; CHECK:       [[C:%[0-9]+]] = trunc i8 %c.copy to i1
-; CHECK:       [[F:%[0-9]+]] = freeze i32 undef
-; CHECK-NEXT:  [[FC:%[0-9]+]] = call i32 asm sideeffect "", "=r,0"(i32 [[F]])
-; CHECK-NEXT:  icmp eq i1 %c, [[C]]
-; CHECK:       br i1 %c, label %t, label %j
-; CHECK:       %p = phi i32 [ [[F]], [[E:%[^ ,]+]] ], [ %x, %t ]
-; CHECK-NEXT:  %p.shadow = phi i32 [ [[FC]], [[E]] ], [ %x.copy, %t ]
+; CHECK:       [[K:%[0-9]+]] = call i32 asm sideeffect "", "=r,0"(i32 85)
+; CHECK-NEXT:  [[R:%[0-9]+]] = xor i32 [[K]], 85
+; CHECK:       %p = phi i32 [ 0, [[E:%[^ ,]+]] ], [ %x, %t ]
+; CHECK-NEXT:  %p.shadow = phi i32 [ [[R]], [[E]] ], [ %x.copy, %t ]
 define i32 @undef_phi(i1 %c, i32 %x) {
 entry:
   br i1 %c, label %t, label %j
@@ -312,7 +311,28 @@ j:
   ret i32 %p
 }
 
-; Freezing poison here would break the module: a lifetime marker takes an
+; Not a freeze, and a freeze's poison becomes zero too: the backend selects
+; freeze as a plain copy, and a copy of undef is undef again, an
+; IMPLICIT_DEF. Each reader of a frozen poison, the check and the copy among
+; them, then reads whatever its register holds, and the check traps with no
+; fault. (Dead-argument elimination passes poison for an unused argument;
+; this trapped on Thumb-2 and AArch64.)
+; CHECK-LABEL: @poison_arg(
+; CHECK:       %f = freeze i32 0
+; CHECK-NEXT:  %f.copy = call i32 asm
+; CHECK:       [[Z:%[0-9]+]] = call i32 asm sideeffect "", "=r,0"(i32 0)
+; CHECK-NEXT:  icmp eq i32 [[Z]], 0
+; CHECK:       call void @ext2(i32 [[Z]], i32 %f)
+; MIR-LABEL:   name: poison_arg
+; MIR-NOT:     IMPLICIT_DEF
+; MIR:         tBL
+define void @poison_arg() {
+  %f = freeze i32 poison
+  call void @ext2(i32 poison, i32 %f)
+  ret void
+}
+
+; Zeroing poison here would break the module: a lifetime marker takes an
 ; alloca or poison.
 ; CHECK-LABEL: @lifetime_poison(
 ; CHECK:       call void @llvm.lifetime.start.p0(ptr poison)
