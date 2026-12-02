@@ -72,6 +72,10 @@ bool hardenCompares(llvm::Function &F, Checker &C,
 bool hardenDataflow(llvm::Function &F, Checker &C,
                     llvm::OptimizationRemarkEmitter &ORE);
 
+/// True if hardenDataflow made I as part of a shadow (a clone, re-load or
+/// root load), so the other countermeasures leave it alone.
+bool isShadow(const llvm::Instruction &I);
+
 } // namespace fiharden
 
 #endif
