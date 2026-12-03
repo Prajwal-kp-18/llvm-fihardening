@@ -25,12 +25,16 @@
 ; dllimport one (the code reads its address from the import table; a root
 ; would hold the import thunk's, or a symbol the linker doesn't define), an
 ; intrinsic, or a constant argument of an intrinsic.
+; A program global with a root's name isn't taken for one: @h gets a root of
+; its own.
+; CHECK: @h.fi.addr = global ptr null
 ; CHECK: @g.fi.addr = private constant ptr @g
 ; CHECK-NOT: @tls.fi.addr
 ; CHECK-NOT: @imp.fi.addr
 ; CHECK-NOT: @impv.fi.addr
 ; CHECK-NOT: @llvm.umax.i32.fi.addr
 ; CHECK-NOT: @escaper.fi.addr
+; CHECK: @h.fi.addr.{{[0-9]+}} = private constant ptr @h
 
 ; REMARK-NOT: has no shadow
 ; REMARK: argument %v has no shadow: no opaque copy of its type
@@ -46,6 +50,8 @@
 @g = global [2 x i32] zeroinitializer
 @tls = thread_local global i32 0
 @impv = external dllimport global i32
+@h = global i32 42
+@h.fi.addr = global ptr null
 
 declare i32 @ext(i32)
 declare void @ext2(i32, i32)
@@ -94,6 +100,15 @@ define i32 @global() {
   %w = load i32, ptr getelementptr inbounds (i8, ptr @g, i64 4)
   %s = add i32 %v, %w
   ret i32 %s
+}
+
+; CHECK-LABEL: @collide(
+; CHECK:       %v = load i32, ptr @h
+; CHECK-NEXT:  %h.root = load ptr, ptr @h.fi.addr.{{[0-9]+}}
+; CHECK-NEXT:  %v.shadow = load i32, ptr %h.root
+define i32 @collide() {
+  %v = load i32, ptr @h
+  ret i32 %v
 }
 
 ; A pure intrinsic is cloned: its arguments get shadows, not the callee, and an

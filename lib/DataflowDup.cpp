@@ -453,13 +453,17 @@ private:
     return fiharden::opaqueCopy(B, I);
   }
 
-  // GV's address, loaded at B from @<GV>.fi.addr, made on first use.
+  // GV's address, loaded at B from @<GV>.fi.addr, made on first use. A
+  // global of that name that isn't a root (the program's own) isn't reused:
+  // LLVM gives the new root another name. Unnamed globals would share the
+  // name, so each gets its own.
+  // ponytail: after such a clash, each use gets a new root; a few bytes each.
   Value *rootOf(GlobalValue *GV, IRBuilderBase &B) {
     Module &M = *F.getParent();
     std::string Name = (GV->getName() + ".fi.addr").str();
-    // Unnamed globals would share the name, so each gets its own.
     GlobalVariable *Addr = GV->hasName() ? M.getNamedGlobal(Name) : nullptr;
-    if (!Addr)
+    if (!Addr || !Addr->hasPrivateLinkage() || !Addr->isConstant() ||
+        !Addr->hasInitializer() || Addr->getInitializer() != GV)
       Addr = new GlobalVariable(M, GV->getType(), /*isConstant=*/true,
                                 GlobalValue::PrivateLinkage, GV, Name);
     LoadInst *Root = B.CreateLoad(GV->getType(), Addr);
