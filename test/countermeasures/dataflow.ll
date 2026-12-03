@@ -46,6 +46,7 @@
 ; REMARK: argument %err has no shadow: swifterror
 ; REMARK: alloca has no shadow: swifterror
 ; REMARK: @naked has no shadows: naked function
+; REMARK: @esc has no shadows: llvm.localescape after an instruction that isn't an alloca
 
 @g = global [2 x i32] zeroinitializer
 @tls = thread_local global i32 0
@@ -454,6 +455,20 @@ define void @swifterr(ptr swifterror %err) {
 define i32 @naked(i32 %a, i32 %b) naked {
   call void asm sideeffect "", ""()
   unreachable
+}
+
+; localescape must stay in the entry block, and a check before it would split
+; it off: with anything but allocas before it, the function is left alone.
+; (Clang puts it right after the allocas.)
+; CHECK-LABEL: @esc(
+; CHECK-NOT:   .copy
+; CHECK-NOT:   icmp
+; CHECK:       ret void
+define void @esc(i32 %x) {
+  %a = alloca i32
+  store i32 %x, ptr %a
+  call void (...) @llvm.localescape(ptr %a)
+  ret void
 }
 
 ; A simple store: the address is checked before it, and the location read back

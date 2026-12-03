@@ -121,6 +121,20 @@ static iterator_range<Use *> leaving(Instruction *I) {
   return CB->args();
 }
 
+// Whether F's entry block has llvm.localescape after something other than an
+// alloca. It must stay in the entry block, and a check before it would split
+// the block in front of it. Clang puts it right after the allocas.
+static bool lateEscape(Function &F) {
+  bool Other = false;
+  for (Instruction &I : F.getEntryBlock()) {
+    if (auto *II = dyn_cast<IntrinsicInst>(&I);
+        II && II->getIntrinsicID() == Intrinsic::localescape)
+      return Other;
+    Other |= !isa<AllocaInst>(I);
+  }
+  return false;
+}
+
 namespace {
 
 // One function's shadows and checks.
@@ -140,10 +154,14 @@ public:
     // A naked function's body is asm, and its arguments can't be used. A
     // garbage collector doesn't know C's copies of pointers: after a moving
     // collection a check would compare a relocated pointer with a stale copy.
-    StringRef Why = F.hasFnAttribute(Attribute::Naked) ? "naked function"
-                    : F.hasGC() ? "function with a garbage collector, which "
-                                  "wouldn't relocate C's copies of pointers"
-                                : "";
+    StringRef Why =
+        F.hasFnAttribute(Attribute::Naked) ? "naked function"
+        : F.hasGC() ? "function with a garbage collector, which wouldn't "
+                      "relocate C's copies of pointers"
+        : lateEscape(F) ? "llvm.localescape after an instruction that isn't an "
+                          "alloca: a check there would move it out of the "
+                          "entry block"
+                        : "";
     if (!Why.empty()) {
       ORE.emit([&] {
         return OptimizationRemarkMissed(DEBUG_TYPE, "NoShadow", &F)
