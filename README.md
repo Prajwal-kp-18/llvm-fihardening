@@ -116,10 +116,10 @@ recomputes the condition from opaque copies and traps unless it matches the edge
 (returned, stored, a `select` condition, an operand of `&&`) against its inverse, recomputed from
 opaque copies, and traps unless the result equals the inverse negated (GCC's `-fharden-compares`).
 The value's users then read a copy of the checked result, so the backend can't recompute it
-unchecked. A compare used only by branches is left to `branches`. `dataflow` gives every value in
+unchecked. A compare used only by branches is left to `branches`. `dataflow` gives the values in
 a hardened function a second, independently computed shadow (a load is loaded again, a store read
 back) and traps unless original and shadow are equal at stores, calls, branches and returns, so a
-fault in an operand before a check shows up too.
+fault in an operand before a check shows up too. Some values get no shadow; see Limits.
 
 Under clang, marked and allowlisted functions are kept out of line (`noinline`): hardening runs
 after the inliner, and a copy inlined into an unmarked caller would go unhardened. A marked
@@ -186,7 +186,25 @@ the details):
   [`docs/DESIGN.md`](docs/DESIGN.md#what-it-doesnt-protect) lists them.
 - **Only marked functions.** Unmarked callers, `switch`, compares on vectors or values over 64
   bits, and IPO clones of marked functions aren't hardened; `-flto` is refused. At `-O2` on AArch64
-  and x86-64 a byte-by-byte PIN loop is vectorised, so only its reduced result is checked.
+  and x86-64 a byte-by-byte PIN loop is vectorised: A and B check only its reduced result, and C
+  none of it (`verify_pin` in [`test/binary/audit.c`](test/binary/audit.c) gets 0 of C's checks at
+  AArch64 `-O2`).
+- **Values C doesn't shadow.** A vector compare, a value C would copy whose type has no opaque copy
+  (vectors, aggregates, over 64 bits), thread-local and `dllimport` addresses, `invoke` results, and
+  anything computed only from values without a shadow, such as the chain after a vectorised loop's
+  compare. A check that would read one gets a missed remark instead (`-Rpass-missed=fi-harden`).
+  The follow-up: copy the result of an instruction whose operands all lack shadows, and let C
+  clone vector compares.
+- **Static addresses only.** C's roots hold each global's link-time address in a read-only
+  constant. Don't use `dataflow` with Arm ROPI or RWPI (`-fropi`, `-frwpi`): once the code or data
+  is loaded away from its link address, the shadow's address differs from the one the code
+  computes, and every hardened global access traps with no fault. The IR doesn't record the
+  relocation model, so C can't refuse it; name `branches,compares` there, since the default
+  includes `dataflow`.
+- **Memory shared with interrupts, DMA or threads.** C's re-loads and read-backs assume no one
+  writes the location between a load and its re-load, or a store and its read-back. Make a
+  variable shared with an interrupt handler, DMA or another thread `volatile` or atomic: C copies
+  those and doesn't read them again. Otherwise a write in between traps with no fault.
 - **Side channels.** Recomputing a secret-dependent compare may leak more through power or EM
   (Cojocar et al., CARDIS 2017). Out of scope, and not measured.
 - **Physical faults** aren't measured; simulated ones on a Cortex-M3 are

@@ -21,7 +21,7 @@ clang -O2 -fpass-plugin=FIHarden.so
 | `lib/Selection.cpp` | Which functions to harden, and which instructions to leave alone |
 | `lib/OpaqueCopy.cpp` | The opaque copy, the barrier everything else relies on |
 | `lib/Check.cpp` | The check (compare, branch) and the function's trap block |
-| `lib/DataflowDup.cpp` | Countermeasure C: a shadow for every value, checked where values leave the registers |
+| `lib/DataflowDup.cpp` | Countermeasure C: shadows of values, checked where values leave the registers |
 | `lib/BranchHardening.cpp` | Countermeasure A: re-check both edges of a conditional branch |
 | `lib/CompareHardening.cpp` | Countermeasure B: check a compare's value against its inverse |
 | `lib/FIHarden.cpp` | Options, the passes, and where they're registered in the pipeline |
@@ -192,8 +192,9 @@ duplication's job: C.
 ## Countermeasure C: data flow
 
 A and B recompute from the same operands, so a fault that corrupts an operand before the check
-reaches the original and the re-check alike. C gives every value a second, independently computed
-*shadow* and traps unless the two are equal where a value leaves the function's registers.
+reaches the original and the re-check alike. C gives values a second, independently computed
+*shadow* and traps unless the two are equal where a value leaves the function's registers. Not
+every value gets one: "What's skipped" below lists the rest.
 `FIHardenPass` runs C first, then A, then B; each hardens only the program's own instructions,
 never another's shadows or checks. (`dataflow.ll`, `dataflow.c`)
 
@@ -209,7 +210,7 @@ end, for loops):
 | Call result, volatile or atomic load, `freeze`, `alloca`, anything else | Opaque copy of the result |
 | FP instruction with `contract`, `reassoc` or `afn` | Opaque copy: the backend may fuse one chain and not the other |
 | Constant operand | The constant itself; as a `phi` incoming, `copy(C xor K) xor K` |
-| Address of a global | A load from a private constant global holding the address |
+| Address of a global | A load from a private constant global holding the address; none for a thread-local or `dllimport` global |
 | `undef` or `poison` operand | Zero, in the original too |
 
 An instruction whose operands are all their own shadows isn't cloned. Sync points, each checked
@@ -251,7 +252,9 @@ Decisions:
 - **Intrinsic calls and invokes keep their constant operands** (`gc.statepoint` and patchpoint need
   them constant).
 - **Functions with a `gc` attribute are skipped whole**, like naked ones: a moving collector
-  wouldn't relocate C's pointer copies. Clang's C code never has one.
+  wouldn't relocate C's pointer copies. Clang's C code never has one. So are functions with
+  `llvm.localescape` after anything but an alloca: it must stay in the entry block, and a check
+  before it would split it off. Clang puts it right after the allocas.
 - **C doesn't check control flow**; A does. C alone isn't meant to stop a skipped branch.
 - **Shadows aren't passed across calls.** Each hardened function starts from copies.
 - **Default.** Naming no countermeasure applies A, B and C.
@@ -352,15 +355,37 @@ own `__builtin_trap`, which can only make it count more.
   - a value that is `poison` in a valid program and reaches a sync point (a stored `poison`):
     comparing it is UB in IR. Operands that are `undef` or `poison` in the source become zero, but
     one that turns up at run time isn't handled; the differential tests are the guard.
+- **Memory shared with an interrupt handler, DMA or another thread.** C's re-loads and read-backs
+  assume nothing else writes the location between a load and its re-load, or a store and its
+  read-back. A write in between traps with no fault. Such a variable must be `volatile` or atomic
+  (a data race in C11 otherwise, but common on bare metal): C copies those and doesn't read them
+  again.
+- **Addresses that aren't static.** A global's root is a read-only constant holding its link-time
+  address. Under Arm ROPI or RWPI (`-fropi`, `-frwpi`) the code computes addresses relative to
+  where the code or the data was loaded, the roots keep the link-time ones, and once they differ
+  every hardened global access traps with no fault. Don't use `dataflow` there (name `branches`
+  and `compares`; the default includes it). The IR doesn't record the relocation model, so C can't
+  detect it.
 - **Code that isn't marked.** Only marked functions are hardened. If an unmarked caller does
   `if (verify_pin(p)) grant();`, its branch is unprotected: mark the function that makes the
   decision.
 - **What's skipped.** `switch` (for A and B), compares on vectors or values over 64 bits, and
-  branch conditions that aren't compares (checked through a copy of the `i1` only). Vectors happen
-  in ordinary code: at `-O2` on AArch64 and x86-64 the byte loop of `verify_pin` in
+  branch conditions that aren't compares (checked through a copy of the `i1` only). Without
+  `dataflow`, a compare with an `undef` operand keeps it on both sides, and the backend may pick a
+  different value for each (UB input anyway). C gives no shadow to a vector compare, a value it
+  would copy whose type has no opaque copy (vectors, aggregates, over 64 bits), thread-local and
+  `dllimport` addresses, the results of `invoke`, `callbr`, `musttail` calls and deoptimize,
+  `swifterror` values, or anything computed only from values without a shadow; a sync point that
+  reads one gets an `Unchecked` remark instead of a check. It skips naked functions, functions
+  with a `gc` attribute and those with a late `llvm.localescape`. Vectors happen in ordinary code:
+  at `-O2` on AArch64 and x86-64 the byte loop of `verify_pin` in
   [`test/binary/audit.c`](../test/binary/audit.c) is vectorised into one `<4 x i8>` compare of all
-  four digits, which isn't re-checked; only its reduced result is. Thumb-2 has no vector unit, so
-  the Cortex-M results don't hit this.
+  four digits. A and B check only its reduced result. C checks none of it: the vector compare and
+  the `freeze` after it get no shadow, so nothing computed from them does, and `verify_pin` gets 0
+  of C's checks at AArch64 `-O2`. Thumb-2 has no vector unit, so the Cortex-M results don't hit
+  this. The follow-up, with a differential-test run: copy the result of an instruction whose
+  operands all lack shadows (which also covers thread-local addresses and `invoke` results'
+  users), and let C clone vector compares, which needs shadows, not A and B's opaque copies.
 - **Clones.** IPO clones, such as function specialisation and hot/cold splitting, would be
   unannotated and unhardened. None appeared in the test programs at `-O2` or `-O3`.
 - **Side channels.** Computing a secret-dependent compare again, and its inverse, may leak more

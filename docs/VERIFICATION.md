@@ -17,7 +17,7 @@ couldn't be trusted to load.
 
 | Check | What it shows | Result |
 |---|---|---|
-| The lit suite, in CI on LLVM 23 and 24 | Each transformation in IR and in AArch64 and Thumb-2 assembly, the binary audit, a test for each safeguard, the differential tests and the fault simulator | 27 tests: 26 pass, 1 unsupported (the Csmith one, which needs `csmith`; CI installs it) |
+| The lit suite, locally on LLVM 23 (CI runs it on 23 and 24) | Each transformation in IR and in AArch64 and Thumb-2 assembly, the binary audit, a test for each safeguard, the differential tests and the fault simulator | Locally: 27 tests, 26 pass, 1 unsupported (the Csmith one, which needs `csmith`; CI installs it) |
 | Random programs: 200 from `gen.py`, 106 from Csmith (A+B, before C) | Hardening changes no fault-free run | 1,224 runs identical at x86-64 `-O0` and `-O2`, AArch64 and Thumb-2 `-O2`; 0 differ, 0 trap |
 | Random programs with C (A+B+C): `gen.py` seeds 1-100, Csmith seeds 1-100 | The same, with `dataflow` on | 400 runs (four configurations) and 178 runs (x86-64 `-O0` and `-O2`; 11 programs rejected) identical; 0 failed |
 | compiler-rt's builtins and their unit tests (before C) | The same, on real arithmetic code | 855 unit-test runs identical at x86-64 `-O0` and `-O2`, AArch64 and Thumb-2 `-O2`; 0 differ |
@@ -263,3 +263,6 @@ eval/inject.py a64 pin verify_pin -- qemu-aarch64-static -L /usr/aarch64-linux-g
   unhardened; none appeared in the test programs at `-O2` or `-O3`.
 - **`poison` at run time.** `undef` and `poison` operands in the IR become zero in C, but a value
   that is `poison` only at run time and reaches a stored sync point isn't handled (DESIGN.md).
+- **`undef` operands without `dataflow`.** A compare with an `undef` operand keeps it as an
+  immediate on both sides, and the backend may pick a different value for each (UB input
+  anyway).
