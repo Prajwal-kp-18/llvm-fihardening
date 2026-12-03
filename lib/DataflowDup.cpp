@@ -248,10 +248,15 @@ public:
 
   // V's shadow, V itself if it has none. A global's address is loaded at B
   // from its root global, and a constant expression over globals rebuilt at B
-  // over those loads.
+  // over those loads. Not a thread-local's address (it isn't a link-time
+  // constant) or a dllimport's: the code reads that from the import table,
+  // and a root would hold the import thunk's, or a symbol the linker doesn't
+  // define.
   Value *shadowOf(Value *V, IRBuilderBase &B) {
     if (auto *GV = dyn_cast<GlobalValue>(V))
-      return GV->isThreadLocal() ? GV : rootOf(GV, B);
+      return GV->isThreadLocal() || GV->hasDLLImportStorageClass()
+                 ? GV
+                 : rootOf(GV, B);
     if (auto *CE = dyn_cast<ConstantExpr>(V)) {
       Instruction *S = CE->getAsInstruction();
       if (!shadowOperands(S->operands(), B, /*KeepConstants=*/false)) {

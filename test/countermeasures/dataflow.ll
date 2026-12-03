@@ -21,10 +21,14 @@
 ; RUN:   | FileCheck %s --check-prefix=MIR
 
 ; A global's address is loaded from a private constant global, one per global.
-; None for a thread-local global (its address isn't a link-time constant), an
+; None for a thread-local global (its address isn't a link-time constant), a
+; dllimport one (the code reads its address from the import table; a root
+; would hold the import thunk's, or a symbol the linker doesn't define), an
 ; intrinsic, or a constant argument of an intrinsic.
 ; CHECK: @g.fi.addr = private constant ptr @g
 ; CHECK-NOT: @tls.fi.addr
+; CHECK-NOT: @imp.fi.addr
+; CHECK-NOT: @impv.fi.addr
 ; CHECK-NOT: @llvm.umax.i32.fi.addr
 ; CHECK-NOT: @escaper.fi.addr
 
@@ -41,11 +45,13 @@
 
 @g = global [2 x i32] zeroinitializer
 @tls = thread_local global i32 0
+@impv = external dllimport global i32
 
 declare i32 @ext(i32)
 declare void @ext2(i32, i32)
 declare i32 @mt2(i32)
 declare ptr @extp()
+declare dllimport void @imp()
 declare i32 @__gxx_personality_v0(...)
 
 ; Arguments are copied at entry; arithmetic is cloned over the shadows, and a
@@ -155,6 +161,20 @@ define i1 @isconst() {
 define i32 @tls_load() {
   %p = call ptr @llvm.threadlocal.address.p0(ptr @tls)
   %v = load i32, ptr %p
+  ret i32 %v
+}
+
+; Nor for a dllimport global: the stored address is read back and compared
+; with itself, and a load through it is copied, as for a thread-local.
+; CHECK-LABEL: @dllimp(
+; CHECK:       store ptr @imp, ptr %slot
+; CHECK-NEXT:  [[RB:%.*]] = load ptr, ptr %slot.copy
+; CHECK-NEXT:  icmp eq ptr [[RB]], @imp
+; CHECK:       %v = load i32, ptr @impv
+; CHECK-NEXT:  %v.copy = call i32 asm
+define i32 @dllimp(ptr %slot) {
+  store ptr @imp, ptr %slot
+  %v = load i32, ptr @impv
   ret i32 %v
 }
 
