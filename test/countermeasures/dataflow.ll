@@ -300,6 +300,28 @@ j:
   ret double %d
 }
 
+; A global incoming is rooted at the end of its predecessor, and a constant
+; expression over one rebuilt there over the root.
+; CHECK-LABEL: @phi_glob(
+; CHECK:       [[R0:%g.root[0-9]*]] = load ptr, ptr @g.fi.addr
+; CHECK-NEXT:  br i1 %c, label %t, label %j
+; CHECK:       {{^}}t:
+; CHECK-NEXT:  [[R1:%g.root[0-9]*]] = load ptr, ptr @g.fi.addr
+; CHECK-NEXT:  [[G1:%[0-9]+]] = getelementptr inbounds i8, ptr [[R1]], i64 4
+; CHECK:       %p.shadow = phi ptr [ [[R0]], {{%[^ ,]+}} ], [ [[G1]], %t ]
+; CHECK:       %r.shadow = phi ptr [ %q.copy, {{%[^ ,]+}} ], [ {{%[0-9]+}}, %t ]
+define ptr @phi_glob(i1 %c, ptr %q) {
+entry:
+  br i1 %c, label %t, label %j
+t:
+  br label %j
+j:
+  %p = phi ptr [ @g, %entry ], [ getelementptr inbounds (i8, ptr @g, i64 4), %t ]
+  %r = phi ptr [ %q, %entry ], [ getelementptr inbounds (i8, ptr @g, i64 4), %t ]
+  store i32 3, ptr %r
+  ret ptr %p
+}
+
 ; Two edges from one predecessor share one root (7 xor 0x55 = 82); an edge
 ; from an unreachable block keeps the original value.
 ; (The checks split entry before the switch, hence [[SW]].)
@@ -551,9 +573,11 @@ define void @store_nan(ptr %p) {
 ; CHECK:       icmp eq i32 %v, %v.copy
 ; CHECK:       icmp eq ptr %p, %p.copy
 ; CHECK:       store volatile i32 %v, ptr %p
+; CHECK-NOT:   load
 ; CHECK:       [[K:%.*]] = call i32 asm sideeffect "", "=r,0"(i32 7)
 ; CHECK:       icmp eq i32 [[K]], 7
 ; CHECK:       store volatile i32 [[K]], ptr %p
+; CHECK-NOT:   load
 ; CHECK:       icmp eq i32 %v, %v.copy
 ; CHECK:       icmp eq ptr %p, %p.copy
 ; CHECK:       store atomic i32 %v, ptr %p release
