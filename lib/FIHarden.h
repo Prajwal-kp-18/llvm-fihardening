@@ -52,8 +52,8 @@ public:
       : F(F), CallHandler(CallHandler) {}
 
   /// Splits Before's block at Before: execution continues there if Cond is
-  /// Expected and traps otherwise. Cond and the opaque copies it compares must
-  /// be in Before's block (see Check.cpp).
+  /// Expected and traps otherwise. Cond and the opaque copies it compares go
+  /// in Before's block (see Check.cpp).
   void trapUnless(llvm::Value *Cond, bool Expected, llvm::Instruction *Before);
 
   /// The trap block, null before the first check.

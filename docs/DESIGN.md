@@ -111,11 +111,13 @@ function's scope, because a call to an `fi_trap` that has debug info needs one. 
 
 There's one trap block per function, created on first use. GCC gives each check its own, but llc
 tail-merges separate trap blocks into one anyway, and with one block, one per check or tail merging
-off, llc -O2 keeps every compare and branch on AArch64 and Thumb-2. Merging does hurt in one place:
-Thumb-2 if-conversion. When a check falls through into another and both are just `cmp` + `bne` to
-the same trap, they become `cmp; it eq; cmpeq; bne`, a single branch for both that one skip
-disables. A block holding inline asm can't be predicated, so each check's copies go in that
-check's block. (`trap.ll`)
+off, llc -O2 keeps every compare and branch on AArch64 and Thumb-2. Merged checks are harmless
+too. When a check falls through into another and both are just `cmp` + `bne` to the same trap,
+Thumb-2 if-conversion makes them `cmp; it eq; cmpeq; bne` (AArch64: `ccmp; b.ne`), one branch for
+both. Skipping it disables both checks, but a check matters only after a fault, so that takes two;
+skipping the `cmpeq` leaves the first compare's flags. C's checks merge like this, and the audit
+counts each. A and B put a check's copies in its block, where inline asm keeps it from being
+predicated, so their checks keep a branch each. (`trap.ll`)
 
 ## Countermeasure A: conditional branches
 
@@ -276,7 +278,7 @@ last two. None of them merges, folds or moves compares and branches. Then the ba
 | CodeGenPrepare | Sink a fresh, unchecked compare next to a user | B's users read the checked copy |
 | SimplifyCFG (in llc) | Hoist the copies both edges start with | Harmless, see A |
 | Branch folding | Tail-merge identical check blocks and trap blocks | Each branch still reaches a re-check; the audit counts decisions |
-| Thumb-2 if-conversion | Merge two checks into one predicated branch | Each check's block holds its copies, and inline asm can't be predicated |
+| Thumb-2 if-conversion, AArch64 `ccmp` | Merge two checks into one predicated branch | It does merge C's, which is single-fault safe (see the trap path). A's and B's hold their copies, and inline asm can't be predicated |
 | MachineCSE, register allocation | Merge identical copies | `sideeffect` asm |
 
 `test/countermeasures/branches.c` and `compares.c`, and `test/binary/audit.c`, check the result in

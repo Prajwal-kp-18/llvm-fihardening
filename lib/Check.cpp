@@ -9,14 +9,15 @@
 // One trap block per function, because merging trap blocks is harmless: with
 // one block, one per check, or tail merging off, llc -O2 keeps every compare
 // and every branch on AArch64 and Thumb-2, and it tail-merges separate trap
-// blocks into one anyway. The one way merging hurts is Thumb-2 if-conversion:
-// when a check falls through into another and both are just cmp + bne to the
-// same trap, they become cmp; it eq; cmpeq; bne, one branch a single skip
-// disables. A block holding opaque copies can't be predicated, so a check's
-// copies go in its block. llc's own SimplifyCFG still hoists copies that every
-// successor starts with, as both edges of a re-checked branch do; that's
-// harmless there, since each of those checks continues to a successor of the
-// original branch, never into another check.
+// blocks into one anyway. Merging checks is harmless too: when a check falls
+// through into another and both are just cmp + bne to the same trap, Thumb-2
+// if-conversion makes them cmp; it eq; cmpeq; bne (AArch64: ccmp; b.ne). One
+// skip of that bne disables both, but a check matters only after a fault, so
+// that's two; skipping the cmpeq leaves the first compare's flags. C's checks
+// merge like this, and the audit counts each. A and B put a check's copies in
+// its block, where inline asm keeps it from being predicated, so theirs keep a
+// branch each; safety doesn't need it, and llc's own SimplifyCFG hoists copies
+// that every successor starts with, as both edges of a re-checked branch do.
 //
 //===----------------------------------------------------------------------===//
 
