@@ -45,6 +45,24 @@
 // RUN: not %audit %t.m.t2.o %t.three.yaml | FileCheck %s --check-prefix=MERGED3
 // MERGED: ok   f: 2 promised, 2 found
 // MERGED3: FAIL f: 3 promised, 2 found
+// A predicated compare before a branch that doesn't read the flags (cbz, tbz)
+// merged nothing into it.
+// RUN: sed 's/b\.ne/cbnz w4,/' %S/Inputs/merged-a64.s \
+// RUN:   | llvm-mc -triple=aarch64-linux-gnu -filetype=obj -o %t.m.cbz.o
+// RUN: not %audit %t.m.cbz.o %S/Inputs/merged.yaml | FileCheck %s --check-prefix=CBZ
+// CBZ: FAIL f: 2 promised, 1 found
+
+// With C alone, a missing check fails the audit too: a decision counts both
+// edges only where A hardened the branches. Drop counter's first check from
+// the hardened IR, and its object counts one fewer than the remarks promise.
+// RUN: clang --target=aarch64-linux-gnu -O2 -fpass-plugin=%fi_plugin -mllvm -fi-harden=dataflow \
+// RUN:   -fno-discard-value-names -S -emit-llvm -o %t.df.ll %s \
+// RUN:   -fsave-optimization-record -foptimization-record-file=%t.df.yaml
+// RUN: sed '/@counter(/,/^}/s/br i1 %[0-9]*, label %fi\.ok, label %fi\.trap/br label %fi.ok/' \
+// RUN:   %t.df.ll | llc -O2 -filetype=obj -o %t.df-1.o
+// RUN: not %audit %t.df-1.o %t.df.yaml | FileCheck %s --check-prefix=DROP
+// DROP:      FAIL counter: [[#N:]] promised,
+// DROP-SAME: [[#N-1]] found
 
 // With trap=call, the trap block gets its own prologue and a call to fi_trap.
 // RUN: clang --target=aarch64-linux-gnu -O2 -fpass-plugin=%fi_plugin -mllvm -fi-harden=trap=call \

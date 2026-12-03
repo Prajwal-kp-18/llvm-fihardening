@@ -255,7 +255,7 @@ Decisions:
 - **Default.** Naming no countermeasure applies A, B and C.
 - **The audit counts C's checks.** The backend can merge two adjacent checks into one branch
   (`it eq; cmpeq; bne` on Thumb-2, `ccmp; b.ne` on AArch64), so each predicated compare right before
-  a check counts one more. A single fault still can't pass: skipping the second compare leaves the
+  a check that reads the flags (not `cbz` or `tbz`) counts one more. A single fault still can't pass: skipping the second compare leaves the
   first's flags. (`audit.c`)
 
 ## Running last, and surviving the backend
@@ -296,9 +296,11 @@ while full LTO's link step has its own last extension point (FullLinkTimeOptimiz
 `eval/audit.py` checks that every check the remarks promise is in the object file. Each `Branch`
 remark promises two checks (both edges) and each `Compare` remark one. Per function, it counts
 conditional branches (and predicated returns) with an outcome that reaches the trap (`brk #1` or
-`udf`, through unconditional branches, the trap block's prologue and `bl fi_trap`). A decision
-whose two outcomes both reach a check first counts 2, even when tail merging made several
-decisions share one check block. Every other check counts 1. It fails if a function counts fewer
+`udf`, through unconditional branches, the trap block's prologue and `bl fi_trap`). In a function
+with `Branch` remarks, a decision whose two outcomes both reach a check first counts 2, even when
+tail merging made several decisions share one check block. (Without A, C puts a check after most
+branches, and that credit would count one twice; with A, a decision A didn't harden, such as a
+lowered `switch`, can still get it.) Every other check counts 1. It fails if a function counts fewer
 than promised, or is missing. It reads AArch64 and Arm objects only and refuses others, since on
 another target none of its patterns would match and every check would look missing. (`audit.c`,
 including objects that must fail it)

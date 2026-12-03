@@ -11,17 +11,21 @@ llvm-objdump and, per function, counts the checks still there:
 - A check is a conditional branch (or predicated return) with an outcome that
   reaches the trap: brk #0x1 on AArch64, udf #254 (trap) on Thumb-2, through
   unconditional branches and the trap block's own prologue and bl fi_trap.
-- Any other conditional branch is a decision. If both its outcomes reach a
-  check before any other branch, call or return, it was re-checked on both
-  edges: it counts 2. llc tail-merges identical check blocks, so several
-  decisions can share one; each still counts 2.
+- In a function with Branch remarks, any other conditional branch is a
+  decision. If both its outcomes reach a check before any other branch, call
+  or return, it was re-checked on both edges: it counts 2. llc tail-merges
+  identical check blocks, so several decisions can share one; each still
+  counts 2. Without A, C's checks put a check after most branches, and this
+  credit would count a shared one twice. With A, a decision it didn't harden
+  (a lowered switch) can still be credited.
 - Every other check (a compare's) counts 1.
 - A check merged with its neighbours counts them too: if-conversion can turn
   two adjacent checks into `cmp; it eq; cmpeq; bne trap`, and conditional
   compares into `cmp; ccmp ..., eq; b.ne trap`. Each predicated compare right
-  before a check (walking back over it* instructions) counts 1 more. That is
-  still single-fault safe: skipping the second compare leaves the first
-  one's flags, so a fault needs a second one to pass.
+  before a check that reads the flags (not cbz or tbz; walking back over it*
+  instructions) counts 1 more. That is still single-fault safe: skipping the
+  second compare leaves the first one's flags, so a fault needs a second one
+  to pass.
 
 Countermeasure C promises one check per Checks of its Dataflow remark.
 
@@ -48,8 +52,9 @@ SITES = {"Branch": 2, "Compare": 1}
 
 
 def promised(remarks):
-    """{function: checks its fi-harden remarks promise}."""
-    want = {}
+    """{function: checks its fi-harden remarks promise}, and the functions
+    with Branch remarks (A's)."""
+    want, branchy = {}, set()
     for doc in open(remarks).read().split("\n--- "):
         keys = dict(re.findall(r"^(Pass|Name|Function):\s+'?([^'\n]*)'?$", doc, re.M))
         checks = re.search(r"^  - Checks:\s+'?(\d+)", doc, re.M)
@@ -57,7 +62,9 @@ def promised(remarks):
             fn = keys["Function"]
             n = int(checks[1]) if keys["Name"] == "Dataflow" and checks else SITES.get(keys["Name"], 0)
             want[fn] = want.get(fn, 0) + n
-    return want
+            if keys["Name"] == "Branch":
+                branchy.add(fn)
+    return want, branchy
 
 
 def disassemble(obj):
@@ -81,8 +88,9 @@ def disassemble(obj):
     return funcs
 
 
-def count(insns):
-    """Checks in one function, counted as the module docstring says."""
+def count(insns, decisions):
+    """Checks in one function, counted as the module docstring says; decisions
+    if A hardened its branches."""
     at = {a: i for i, (a, *_) in enumerate(insns)}
 
     def target(i):
@@ -125,7 +133,7 @@ def count(insns):
     checks = {i for i in conditional if any(reaches_trap(a) for a in outcomes(i))}
     reached, covered = set(), 0
     for i in conditional:
-        if i in checks:
+        if i in checks or not decisions:
             continue
         firsts = [walk(a, lambda j: CONDITIONAL.match(insns[j][1])) for a in outcomes(i)]
         if all(j in checks for j in firsts):
@@ -133,6 +141,8 @@ def count(insns):
             reached.update(firsts)
     merged = 0
     for i in checks:
+        if re.match(r"[ct]bn?z$", insns[i][1]):
+            continue
         j = i - 1
         while j >= 0 and insns[j][1].startswith("it"):
             j -= 1
@@ -147,12 +157,12 @@ def count(insns):
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
-    want, funcs = promised(sys.argv[2]), disassemble(sys.argv[1])
+    (want, branchy), funcs = promised(sys.argv[2]), disassemble(sys.argv[1])
     if not want:
         sys.exit(f"no fi-harden remarks in {sys.argv[2]}")
     failed = False
     for fn, n in sorted(want.items()):
-        got = count(funcs[fn]) if fn in funcs else None
+        got = count(funcs[fn], fn in branchy) if fn in funcs else None
         ok = got is not None and got >= n
         failed |= not ok
         print(f"{'ok  ' if ok else 'FAIL'} {fn}: {n} promised, "
